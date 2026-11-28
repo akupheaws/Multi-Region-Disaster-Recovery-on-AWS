@@ -1,0 +1,5 @@
+bucket       = "northline-aws-123456789012-tfstate"
+key          = "northline/lab.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

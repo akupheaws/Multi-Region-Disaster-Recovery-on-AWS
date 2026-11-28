@@ -1,0 +1,56 @@
+name: Validate AWS lab
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: northline_admin
+          POSTGRES_PASSWORD: temporary-ci-password
+          POSTGRES_DB: checkout
+        options: >-
+          --health-cmd "pg_isready -U northline_admin -d checkout"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/checkout-api/package-lock.json
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+      - name: Test storefront and PostgreSQL checkout
+        env:
+          CHECKOUT_DB_PORT: '5432'
+          CHECKOUT_DB_USER: northline_admin
+          CHECKOUT_DB_PASSWORD: temporary-ci-password
+        run: |
+          npm ci --prefix app/checkout-api
+          ./scripts/test-app.sh
+      - name: Check shell syntax and mock the AWS architecture
+        run: |
+          for script in scripts/*.sh; do bash -n "$script"; done
+          ./scripts/package-probe.sh
+          terraform -chdir=infra fmt -check -recursive
+          terraform -chdir=infra init -backend=false
+          terraform -chdir=infra validate
+          terraform -chdir=infra test

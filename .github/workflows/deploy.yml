@@ -1,0 +1,44 @@
+name: Deploy AWS storefront and checkout
+
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap_schema:
+        description: Initialize or migrate the PostgreSQL schema
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: northline-aws-live
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    environment: aws-deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ fromJSON(vars.LAB_CONFIG_JSON).deployRoleArn }}
+          allowed-account-ids: ${{ fromJSON(vars.LAB_CONFIG_JSON).accountId }}
+          aws-region: us-east-1
+          role-session-name: northline-deploy-${{ github.run_id }}
+      - name: Publish immutable images and verify both Regions
+        env:
+          LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
+          LAB_WRITE_KEY: ${{ secrets.LAB_WRITE_KEY }}
+          BOOTSTRAP_SCHEMA: ${{ inputs.bootstrap_schema }}
+          IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: ./scripts/deploy.sh

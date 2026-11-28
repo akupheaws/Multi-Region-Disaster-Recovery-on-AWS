@@ -1,0 +1,67 @@
+name: AWS failover game day
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Lab scenario
+        required: true
+        type: choice
+        options:
+          - single-task
+          - regional-checkout
+          - planned-writer
+          - full-region
+          - restore
+      allow_data_loss:
+        description: Allow the full-region drill to force-promote the synthetic database
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: northline-aws-live
+  cancel-in-progress: false
+
+jobs:
+  game-day:
+    if: github.ref == 'refs/heads/main'
+    environment: aws-game-day
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ fromJSON(vars.LAB_CONFIG_JSON).gameDayRoleArn }}
+          allowed-account-ids: ${{ fromJSON(vars.LAB_CONFIG_JSON).accountId }}
+          aws-region: us-east-1
+          role-session-name: northline-drill-${{ github.run_id }}
+      - name: Exercise the selected lab fault
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          ALLOW_DATA_LOSS: ${{ inputs.allow_data_loss }}
+          LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
+          LAB_WRITE_KEY: ${{ secrets.LAB_WRITE_KEY }}
+          EVIDENCE_DIR: ${{ runner.temp }}/northline-evidence
+        run: |
+          if [[ "$SCENARIO" == full-region && "$ALLOW_DATA_LOSS" == true ]]; then
+            ./scripts/game-day.sh "$SCENARIO" --allow-data-loss
+          else
+            ./scripts/game-day.sh "$SCENARIO"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: northline-${{ inputs.scenario }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/northline-evidence
+          if-no-files-found: ignore
+          retention-days: 14

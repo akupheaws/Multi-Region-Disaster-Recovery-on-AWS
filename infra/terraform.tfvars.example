@@ -1,0 +1,11 @@
+account_id            = "123456789012"
+prefix                = "northline-aws"
+hosted_zone_id        = "Z0123456789EXAMPLE"
+shop_hostname         = "shop.example.com"
+aurora_engine_version = "16.12"
+github_repository_subject = "OWNER@123456/aws-multi-region-disaster-recovery@987654"
+write_access_sha256   = "replace-with-64-character-sha256"
+
+create_github_oidc_provider = false
+automatic_writer_failover   = true
+db_instances_per_region     = 2

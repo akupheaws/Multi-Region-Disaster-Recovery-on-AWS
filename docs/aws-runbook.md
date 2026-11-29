@@ -6,7 +6,7 @@ Use this runbook to deploy the Black Friday storefront to N. Virginia and Oregon
 
 ## 1. Prepare the account, repository, and DNS
 
-- Use a sandbox AWS account and an AWS CLI v2 profile authorized to provision the lab. Install Terraform 1.11 or newer, Node.js 22 or newer, Python 3, `jq`, `rg`, OpenSSL, and `dig`. The local release alternative uses Docker.
+- Use a sandbox AWS account and an AWS CLI v2 profile authorized to provision the lab. Install Terraform 1.11 or newer, Node.js 22 or newer, Python 3, `jq`, `rg`, OpenSSL, and `dig`. The local build, scan, and release commands use Docker.
 - Create an empty GitHub repository for this project with `main` as its default branch. Push the source, including `.github/workflows` and the Terraform lockfile. The AWS roles are tied to this repository and two GitHub environments.
 - Use a public Route 53 hosted zone delegated from your registrar or parent zone. Pick an unused subdomain for the shop, such as `shop.example.com`. Terraform also creates `east.shop.example.com` and `west.shop.example.com` and requests ACM certificates in both AWS Regions. Use the real domain everywhere you see this example. [ACM DNS validation](https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html)
 
@@ -72,9 +72,11 @@ In GitHub, create the environments `aws-deploy` and `aws-game-day`. Restrict bot
 terraform -chdir=infra output -json lab | jq -c . | gh variable set LAB_CONFIG_JSON
 ```
 
-1. In **Actions**, check that **Validate AWS lab** passed.
-2. Run **Deploy AWS storefront and checkout** from `main` with **Initialize or migrate the PostgreSQL schema** selected. It publishes both images to both ECR Regions, seeds the database in a one-off Fargate task, then rolls out Oregon and Virginia in that order. ECS deployment failures surface even if the service rolls back successfully.
+1. In **Actions**, check that both jobs in **Validate AWS lab** passed, including **container-scan**.
+2. Run **Deploy AWS storefront and checkout** from `main` with **Initialize or migrate the PostgreSQL schema** selected. It builds both images and scans them with Trivy before configuring AWS credentials through OIDC. It publishes the scanned images to ECR in both Regions, runs the schema task, then rolls out Oregon and Virginia. ECS deployment failures surface even if the service rolls back successfully.
 3. Check the three verification records in the deployment job. There should be a receipt from each direct regional hostname and one from the shared shop URL in Virginia. After a release, each service starts with at least two tasks and can scale to six.
+
+Download **container-scans** from the workflow run to inspect each image report. A high or critical finding with a published fix blocks release. See the project guide for the image and UUID lifecycle.
 
 If you prefer to deploy from your shell, an AWS principal with the deployment permissions can run `./scripts/deploy.sh` with `LAB_WRITE_KEY` exported and Docker running.
 
@@ -202,6 +204,8 @@ aws --region us-east-1 secretsmanager delete-secret \
 **ACM is stuck in Pending validation.** Confirm that public DNS delegates the hosted zone correctly and resolves the generated validation CNAMEs. If the name is already used, choose a dedicated shop subdomain and review the plan again. [ACM troubleshooting](https://docs.aws.amazon.com/acm/latest/userguide/troubleshooting-DNS-validation.html)
 
 **GitHub cannot assume the role.** Confirm the workflow ran from `main`, the environment name matches the role's exact OIDC subject, the account matches `LAB_CONFIG_JSON`, and the subject includes immutable IDs for a new repository. [GitHub OIDC for AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
+
+**A scan blocked the release.** Open **container-scans** in the Actions run and check the reported package and fixed version. Update the affected dependency or base image, then run the release again.
 
 **A Fargate deployment never stabilizes.** In the failing Region inspect ECS service events and task stopped reasons. Check Fargate quota, image architecture, the ECR digest, subnet egress, and the execution role's local secret and log group permissions. [ECS load balancer troubleshooting](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/troubleshoot-service-load-balancers.html)
 

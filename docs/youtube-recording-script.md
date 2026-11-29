@@ -40,7 +40,7 @@ Trace the primary and standby DNS arrows. Show the two health checks in Route 53
 
 Both Regions already run the storefront and checkout API on ECS with Fargate. Each service can place tasks across two Availability Zones. A public load balancer handles HTTPS. The internal load balancer takes requests from the storefront to the private checkout API.
 
-Both APIs connect privately to the same Aurora Global Database writer address. A checkout reserves stock and writes the receipt in one transaction. Reusing that order ID returns the original receipt. Aurora replicates from the Virginia writer to the Oregon cluster.
+Both APIs connect privately to the same Aurora Global Database writer address. The browser gives each new order a UUID and keeps it for retries. Checkout reserves stock and writes the receipt in one transaction. Retrying the same UUID returns the original receipt. Aurora replicates from the Virginia writer to the Oregon cluster.
 
 **On screen**
 
@@ -62,13 +62,13 @@ Show the Terraform plan summary, then the two ECS clusters and the Aurora global
 
 ### 3:43-4:35 | Publish one release to both Regions
 
-GitHub Actions uses OpenID Connect to assume a short-lived AWS role. The deployment builds the images, pushes them into ECR in both Regions, and runs the database migration in a one-off Fargate task. Then it rolls out Oregon and Virginia and confirms checkout at both regional addresses and the shared shop address.
+GitHub Actions builds two Docker images and scans each with Trivy. A high or critical vulnerability with an available fix stops the release. Once the scan passes, the workflow uses OpenID Connect to assume a short-lived AWS role. It pushes the scanned images to both ECR Regions, runs the schema task, then deploys Oregon and Virginia.
 
 I start the failover drills only after both Regions have returned real test receipts.
 
 **On screen**
 
-Open the green deployment run. Show the image release step and three receipt checks. Open the shared shop and show Virginia as the serving Region.
+Open the green deployment run. Show the Docker build and Trivy reports, then the OIDC sign-in and three receipt checks. Open the shared shop and show Virginia as the serving Region.
 
 <!-- pagebreak -->
 

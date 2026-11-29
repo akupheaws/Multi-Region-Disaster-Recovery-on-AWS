@@ -1,10 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-source "$root/scripts/lab-env.sh"
+if (( $# > 1 )); then
+  echo 'Usage: deploy.sh [SCANNED_IMAGES_MANIFEST]' >&2
+  exit 2
+fi
 : "${LAB_WRITE_KEY:?Set the lab checkout code for verification.}"
-tag=${IMAGE_TAG:-release-$(date -u +%Y%m%d%H%M%S)}
-[[ "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]
+manifest=${1:-}
+if [[ -z $manifest ]]; then
+  tag=${IMAGE_TAG:-release-$(date -u +%Y%m%d%H%M%S)}
+  reports=${SCAN_REPORT_DIR:-"$root/evidence/container-scans/$tag"}
+  "$root/scripts/build-and-scan-images.sh" "$tag" "$reports"
+  manifest="$reports/images.json"
+fi
+tag=$(jq -er '.tag | select(type == "string" and test("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$"))' "$manifest")
+[[ -z ${IMAGE_TAG:-} || $tag == "$IMAGE_TAG" ]]
+
+scanned_image() {
+  jq -er --arg service "$1" '.images[$service] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$manifest"
+}
+
+# Resolve the scanned IDs before accessing AWS. The build tags can be changed independently.
+reports=$(dirname "$manifest")
+for service in storefront checkout; do
+  image_id=$(scanned_image "$service")
+  findings=$(jq -ce --arg id "$image_id" -f "$root/scripts/image-release-policy.jq" "$reports/$service.json")
+  if [[ $(jq -r length <<< "$findings") != 0 ]]; then
+    printf '%s image failed the release policy.\n' "$service" >&2
+    exit 1
+  fi
+  [[ "$(docker image inspect --format '{{.Id}}' "$image_id")" == "$image_id" ]]
+done
+
+source "$root/scripts/lab-env.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
@@ -15,16 +43,16 @@ for region in "$east" "$west"; do
 done
 
 for service in storefront checkout; do
-  directory="$service"
-  [[ "$service" != checkout ]] || directory=checkout-api
-  docker build --platform linux/amd64 -t "$prefix/$service:$tag" "$root/app/$directory"
+  image_id=$(scanned_image "$service")
   for region in "$east" "$west"; do
     image="$(registry "$region")/$prefix/$service:$tag"
-    docker tag "$prefix/$service:$tag" "$image"
+    docker tag "$image_id" "$image"
     docker push "$image"
-    aws_in "$region" ecr describe-images --repository-name "$prefix/$service" \
-      --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text > "$tmp/$region-$service"
-    [[ "$(cat "$tmp/$region-$service")" =~ ^sha256:[0-9a-f]{64}$ ]]
+    digest=$(aws_in "$region" ecr describe-images --repository-name "$prefix/$service" \
+      --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+    printf '%s\n' "$digest" > "$tmp/$region-$service"
+    printf 'Published %s to %s at %s\n' "$service" "$region" "$digest"
   done
 done
 

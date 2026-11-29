@@ -2,7 +2,7 @@
 
 Northline Supply is a Black Friday storefront for a two-Region disaster recovery lab. Shoppers use one HTTPS address. N. Virginia (`us-east-1`) normally serves them, and Oregon (`us-west-2`) runs a warm storefront and checkout API ready to take over. The lab uses synthetic inventory and receipts.
 
-[Deployment and game-day runbook](docs/aws-runbook.md) · [YouTube recording script](docs/youtube-recording-script.md) · [Editable architecture diagram](https://lucid.app/lucidchart/34ce0487-e7ef-4a19-ab47-79ac549a791d/edit?referringApp=chatgpt&page=architecture)
+[Project guide](docs/project-guide.md) · [Deployment and game-day runbook](docs/aws-runbook.md) · [YouTube recording script](docs/youtube-recording-script.md) · [Editable architecture diagram](https://lucid.app/lucidchart/34ce0487-e7ef-4a19-ab47-79ac549a791d/edit?referringApp=chatgpt&page=architecture)
 
 ## Preview locally
 
@@ -26,10 +26,16 @@ The app tests use a temporary loopback PostgreSQL server when `pg_config`, `init
 
 - **Route 53** answers for the shared store hostname with the healthy regional Application Load Balancer. Each regional HTTPS probe reaches the storefront and its local checkout API via `/traffic-ready`. `/api/status` reports database readiness independently.
 - **ECS on Fargate** runs the storefront and checkout as separate services in each Region. An internet-facing ALB presents an ACM certificate. An internal ALB forwards requests to private checkout tasks. Target tracking scales each service between two and six tasks after its first release.
-- **Aurora Global Database** spans both Regions. The checkout APIs use its stable writer hostname, private VPC peering, and verified TLS. The checkout transaction reserves stock for the entire bag and records one receipt under the customer's order ID.
+- **Aurora Global Database** spans both Regions. The checkout APIs use its stable writer hostname, private VPC peering, and verified TLS. The checkout transaction reserves stock for the entire bag and records one receipt under the customer's UUID. Retries use the same UUID.
 - **AWS Application Recovery Controller** promotes the Oregon cluster after a West-side observer confirms loss of the East application and database path and verifies West can take over. Aurora replicates asynchronously, so the game-day ledger measures which acknowledged receipts survived a forced writer promotion.
 
 The [runbook](docs/aws-runbook.md) covers provisioning, GitHub OIDC, deployments, fault injection, evidence, failback, and teardown. The [script](docs/youtube-recording-script.md) includes narration, screen cues, and fields for measured results.
+
+## Deployment pipeline
+
+GitHub Actions builds the storefront and checkout Docker images and scans both with Trivy. A high or critical finding with a published fix stops the release. The workflow saves the scan reports, then uses OIDC to assume the AWS deployment role and publishes the scanned images to both regional ECR registries. ECS releases use the ECR digests and verify checkout through the regional and shared URLs.
+
+[Pipeline, OIDC, and UUID details](docs/project-guide.md)
 
 ## Repository layout
 
@@ -38,7 +44,7 @@ The [runbook](docs/aws-runbook.md) covers provisioning, GitHub OIDC, deployments
 | `app/storefront` | Storefront, catalog, shopping bag, and regional status |
 | `app/checkout-api` | Private Node.js checkout service, PostgreSQL schema, and one-off migration |
 | `infra` | Two regional Terraform stacks, Route 53, Aurora, and recovery automation |
-| `.github/workflows` | Validation, immutable deployment, and game day using GitHub OIDC |
+| `.github/workflows` | Validation and image scans, OIDC deployment, and game day |
 | `scripts` | Local preview, setup, release, drill, verification, and receipt reconciliation |
 | `load` | Locust Black Friday workload |
 | `output/pdf` | Printable runbook and recording script |

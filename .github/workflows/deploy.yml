@@ -21,7 +21,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: aws-deploy
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
+    env:
+      IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,6 +31,16 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
+      - name: Build and scan both deployment images
+        run: ./scripts/build-and-scan-images.sh "$IMAGE_TAG" "$RUNNER_TEMP/northline-image-reports"
+      - name: Save container scan reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: container-scans-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/northline-image-reports/*.json
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ fromJSON(vars.LAB_CONFIG_JSON).deployRoleArn }}
@@ -40,5 +52,4 @@ jobs:
           LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
           LAB_WRITE_KEY: ${{ secrets.LAB_WRITE_KEY }}
           BOOTSTRAP_SCHEMA: ${{ inputs.bootstrap_schema }}
-          IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-        run: ./scripts/deploy.sh
+        run: ./scripts/deploy.sh "$RUNNER_TEMP/northline-image-reports/images.json"

@@ -64,6 +64,18 @@ variable "create_github_oidc_provider" {
   default     = false
 }
 
+variable "workload_boundary_arn" {
+  type        = string
+  description = "IAM permissions boundary created by the optional GitHub Actions bootstrap stack."
+  default     = null
+}
+
+variable "publish_lab_config" {
+  type        = bool
+  description = "Publish the non-secret lab settings to Systems Manager for GitHub Actions."
+  default     = false
+}
+
 variable "automatic_writer_failover" {
   type        = bool
   description = "Enable alarm-driven, potentially lossy failover of this synthetic orders database."

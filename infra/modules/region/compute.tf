@@ -109,8 +109,9 @@ resource "aws_cloudwatch_log_group" "task" {
 }
 
 resource "aws_iam_role" "task_execution" {
-  for_each = local.roles
-  name     = "${var.name}-${each.key}-exec"
+  for_each             = local.roles
+  name                 = "${var.name}-${each.key}-exec"
+  permissions_boundary = var.workload_boundary_arn
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "ecs-tasks.amazonaws.com" } }]

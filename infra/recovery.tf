@@ -12,7 +12,8 @@ resource "aws_cloudwatch_log_group" "probe" {
 }
 
 resource "aws_iam_role" "probe" {
-  name = "${var.prefix}-dr-probe"
+  name                 = "${var.prefix}-dr-probe"
+  permissions_boundary = var.workload_boundary_arn
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" } }]
@@ -121,7 +122,8 @@ resource "aws_cloudwatch_metric_alarm" "full_outage" {
 }
 
 resource "aws_iam_role" "arc" {
-  name = "${var.prefix}-arc"
+  name                 = "${var.prefix}-arc"
+  permissions_boundary = var.workload_boundary_arn
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "arc-region-switch.amazonaws.com" } }]

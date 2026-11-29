@@ -1,0 +1,331 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: OIDC trust and provisioning permissions for the Northline AWS sandbox lab.
+
+Parameters:
+  GitHubRepositorySubject:
+    Type: String
+    Default: akupheaws@198285965/Multi-Region-Disaster-Recovery-on-AWS@1476102452
+    AllowedPattern: '[A-Za-z0-9_.-]+@[0-9]+/[A-Za-z0-9_.-]+@[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+    Description: Exact repository segment of the GitHub OIDC subject.
+  OidcProviderMode:
+    Type: String
+    Default: reuse
+    AllowedValues: [reuse, create]
+    Description: Reuse the account's GitHub OIDC provider or create it if it is absent.
+  LabPrefix:
+    Type: String
+    Default: northline-aws
+    AllowedPattern: '[a-z][a-z0-9-]{2,15}[a-z0-9]'
+  HostedZoneId:
+    Type: String
+    AllowedPattern: 'Z[A-Z0-9]+'
+    Description: ID of the existing public Route 53 hosted zone.
+  ShopHostname:
+    Type: String
+    AllowedPattern: '([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
+    Description: An unused shop subdomain in this zone, in lowercase without a trailing dot.
+  AuroraEngineVersion:
+    Type: String
+    Default: '16.12'
+    AllowedPattern: '16\.[0-9]+(\.[0-9]+)?'
+    Description: Exact Aurora PostgreSQL 16 version for both Regions.
+
+Conditions:
+  CreateProvider: !Equals [!Ref OidcProviderMode, create]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  WorkloadBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${LabPrefix}-workload-boundary'
+      Description: Maximum permissions of the Northline workload and release roles.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RegionalWorkloadOperations
+            Effect: Allow
+            Action:
+              - application-autoscaling:RegisterScalableTarget
+              - arc-region-switch:GetPlan
+              - arc-region-switch:GetPlanExecution
+              - arc-region-switch:ListPlanExecutions
+              - arc-region-switch:StartPlanExecution
+              - cloudwatch:DescribeAlarmHistory
+              - cloudwatch:DescribeAlarms
+              - cloudwatch:PutMetricData
+              - ec2:AssignPrivateIpAddresses
+              - ec2:CreateNetworkAclEntry
+              - ec2:CreateNetworkInterface
+              - ec2:DeleteNetworkAclEntry
+              - ec2:DeleteNetworkInterface
+              - ec2:DescribeNetworkAcls
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeSubnets
+              - ec2:UnassignPrivateIpAddresses
+              - ecr:BatchCheckLayerAvailability
+              - ecr:BatchGetImage
+              - ecr:CompleteLayerUpload
+              - ecr:DescribeImages
+              - ecr:GetAuthorizationToken
+              - ecr:GetDownloadUrlForLayer
+              - ecr:InitiateLayerUpload
+              - ecr:PutImage
+              - ecr:UploadLayerPart
+              - ecs:DescribeServices
+              - ecs:DescribeTaskDefinition
+              - ecs:DescribeTasks
+              - ecs:ListTasks
+              - ecs:RegisterTaskDefinition
+              - ecs:RunTask
+              - ecs:StopTask
+              - ecs:UpdateService
+              - elasticloadbalancing:DescribeListeners
+              - elasticloadbalancing:ModifyListener
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - rds:DescribeDBClusters
+              - rds:DescribeGlobalClusters
+              - rds:FailoverGlobalCluster
+              - rds:SwitchoverGlobalCluster
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:RequestedRegion': [us-east-1, us-west-2]
+          - Sid: ReadLabSettings
+            Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:us-east-1:${AWS::AccountId}:parameter/${LabPrefix}/lab-config'
+          - Sid: ReadLabSecrets
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:us-east-1:${AWS::AccountId}:secret:${LabPrefix}/*'
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:us-west-2:${AWS::AccountId}:secret:${LabPrefix}/*'
+          - Sid: PassTaskExecutionRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-east-*-exec'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-west-*-exec'
+            Condition:
+              StringEquals:
+                'iam:PassedToService': ecs-tasks.amazonaws.com
+
+  ProvisionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${LabPrefix}-github-infra'
+      MaxSessionDuration: 7200
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                'token.actions.githubusercontent.com:aud': sts.amazonaws.com
+                'token.actions.githubusercontent.com:sub': !Sub 'repo:${GitHubRepositorySubject}:environment:aws-infra'
+      Policies:
+        - PolicyName: ProvisionSandbox
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: RegionalInfrastructure
+                Effect: Allow
+                Action:
+                  - acm:*
+                  - application-autoscaling:*
+                  - arc-region-switch:*
+                  - cloudwatch:*
+                  - ec2:*
+                  - ecr:*
+                  - ecs:*
+                  - elasticloadbalancing:*
+                  - events:*
+                  - lambda:*
+                  - logs:*
+                  - rds:*
+                  - servicequotas:ListServiceQuotas
+                  - tag:GetResources
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'aws:RequestedRegion': [us-east-1, us-west-2]
+              - Sid: CreateTaggedDatabaseKeys
+                Effect: Allow
+                Action: [kms:CreateKey, kms:TagResource]
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'aws:RequestedRegion': [us-east-1, us-west-2]
+                    'aws:RequestTag/Project': !Ref LabPrefix
+              - Sid: ManageTaggedDatabaseKeys
+                Effect: Allow
+                Action: 'kms:*'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:kms:us-east-1:${AWS::AccountId}:key/*'
+                  - !Sub 'arn:${AWS::Partition}:kms:us-west-2:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    'aws:ResourceTag/Project': !Ref LabPrefix
+              - Sid: ReadHostedZone
+                Effect: Allow
+                Action: [route53:GetHostedZone, route53:ListResourceRecordSets, route53:ListTagsForResource]
+                Resource: !Sub 'arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}'
+              - Sid: ChangeShopRecords
+                Effect: Allow
+                Action: route53:ChangeResourceRecordSets
+                Resource: !Sub 'arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}'
+                Condition:
+                  'ForAllValues:StringLike':
+                    'route53:ChangeResourceRecordSetsNormalizedRecordNames':
+                      - !Ref ShopHostname
+                      - !Sub '*.${ShopHostname}'
+              - Sid: TrackRoute53Changes
+                Effect: Allow
+                Action: route53:GetChange
+                Resource: !Sub 'arn:${AWS::Partition}:route53:::change/*'
+              - Sid: ManageHealthChecks
+                Effect: Allow
+                Action:
+                  - route53:ChangeTagsForResource
+                  - route53:CreateHealthCheck
+                  - route53:DeleteHealthCheck
+                  - route53:GetHealthCheck
+                  - route53:ListTagsForResource
+                  - route53:UpdateHealthCheck
+                Resource: '*'
+              - Sid: ReadGitHubProvider
+                Effect: Allow
+                Action: iam:GetOpenIDConnectProvider
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+              - Sid: CreateBoundedWorkloadRoles
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePermissionsBoundary]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-aws-deploy'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-aws-game-day'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-dr-probe'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-arc'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-east-*-exec'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-west-*-exec'
+                Condition:
+                  StringEquals:
+                    'iam:PermissionsBoundary': !Ref WorkloadBoundary
+              - Sid: ManageWorkloadRoles
+                Effect: Allow
+                Action:
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                  - iam:ListRoleTags
+                  - iam:PutRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-aws-deploy'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-aws-game-day'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-dr-probe'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-arc'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-east-*-exec'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-west-*-exec'
+              - Sid: PassLabServiceRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-dr-probe'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-arc'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-east-*-exec'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabPrefix}-west-*-exec'
+                Condition:
+                  StringEquals:
+                    'iam:PassedToService':
+                      - arc-region-switch.amazonaws.com
+                      - ecs-tasks.amazonaws.com
+                      - lambda.amazonaws.com
+              - Sid: AllowServiceLinkedRoleCreation
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*'
+                Condition:
+                  StringEquals:
+                    'iam:AWSServiceName':
+                      - ecs.amazonaws.com
+                      - ecs.application-autoscaling.amazonaws.com
+                      - elasticloadbalancing.amazonaws.com
+                      - rds.amazonaws.com
+              - Sid: FindOwnedStateBucket
+                Effect: Allow
+                Action: s3:ListAllMyBuckets
+                Resource: '*'
+              - Sid: ManageStateBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:GetBucketLocation
+                  - s3:ListBucket
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketVersioning
+                  - s3:PutEncryptionConfiguration
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${LabPrefix}-${AWS::AccountId}-tfstate'
+              - Sid: ReadAndWriteState
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${LabPrefix}-${AWS::AccountId}-tfstate/northline/lab.tfstate'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${LabPrefix}-${AWS::AccountId}-tfstate/northline/lab.tfstate.tflock'
+              - Sid: ReleaseStateLock
+                Effect: Allow
+                Action: s3:DeleteObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${LabPrefix}-${AWS::AccountId}-tfstate/northline/lab.tfstate.tflock'
+              - Sid: BootstrapLabSecrets
+                Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:ReplicateSecretToRegions
+                  - secretsmanager:TagResource
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:us-east-1:${AWS::AccountId}:secret:${LabPrefix}/*'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:us-west-2:${AWS::AccountId}:secret:${LabPrefix}/*'
+              - Sid: PublishLabConfig
+                Effect: Allow
+                Action:
+                  - ssm:AddTagsToResource
+                  - ssm:DeleteParameter
+                  - ssm:GetParameter
+                  - ssm:ListTagsForResource
+                  - ssm:PutParameter
+                  - ssm:RemoveTagsFromResource
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:us-east-1:${AWS::AccountId}:parameter/${LabPrefix}/lab-config'
+
+Outputs:
+  GitHubVariableName:
+    Value: AWS_LAB_SETTINGS
+  GitHubVariableValue:
+    Description: Paste into the AWS_LAB_SETTINGS repository variable in GitHub Actions.
+    Value: !Sub >-
+      {"provisionRoleArn":"${ProvisionRole.Arn}","accountId":"${AWS::AccountId}","prefix":"${LabPrefix}",
+      "hostedZoneId":"${HostedZoneId}","shopHostname":"${ShopHostname}","auroraEngineVersion":"${AuroraEngineVersion}",
+      "githubRepositorySubject":"${GitHubRepositorySubject}","workloadBoundaryArn":"${WorkloadBoundary}"}

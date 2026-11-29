@@ -30,15 +30,16 @@ The receipt lookup and reconciliation tools use those IDs to compare acknowledge
 
 ## GitHub Actions and OIDC
 
-[Terraform's GitHub integration](../infra/github.tf) configures the identity provider and the trust policies. Each privileged workflow requests a short-lived AWS role using GitHub OpenID Connect (OIDC). AWS checks the `sts.amazonaws.com` audience and the exact repository and environment subject. New GitHub repositories use the immutable owner and repository IDs in that subject.
+The [one-time CloudFormation stack](../infra/oidc-bootstrap.yml) creates or reuses the GitHub identity provider, sets up the `aws-infra` role, and creates a permissions boundary for the workload roles. [Terraform](../infra/github.tf) creates the `aws-deploy` and `aws-game-day` roles. Each workflow signs in through OpenID Connect (OIDC) with its own temporary role. AWS checks the `sts.amazonaws.com` audience and the exact repository and environment subject. This repository uses its owner and repository IDs in that subject.
 
 | Workflow | When it runs | AWS access |
 | --- | --- | --- |
 | **Validate AWS lab** | Pull requests, pushes to `main`, and manual runs | The jobs run tests and scan images with public build dependencies |
+| **Provision AWS lab** | Manual run on `main` | The `aws-infra` role prepares the state and secrets and runs Terraform plan, apply, or destroy |
 | **Deploy AWS storefront and checkout** | Manual run on `main` | The `aws-deploy` role publishes the images and releases the ECS services |
-| **AWS failover game day** | Manual run on `main` | The `aws-game-day` role exercises the lab faults and records recovery evidence |
+| **AWS failover game day** | Manual run on `main` | The `aws-game-day` role exercises faults and captures recovery evidence. It also runs the Locust workload. |
 
-Set up the GitHub environments, `LAB_CONFIG_JSON` repository variable, and `LAB_WRITE_KEY` environment secrets using the [runbook](aws-runbook.md#3-release-and-verify-both-regions). The lab code authorizes synthetic purchases. GitHub OIDC handles AWS sign-in.
+Set up the three GitHub environments and copy the CloudFormation output into the `AWS_LAB_SETTINGS` repository variable. Provisioning generates the synthetic checkout code in Secrets Manager and publishes the non-secret lab settings to Parameter Store. Deploy and game day read both from AWS. Existing labs can continue using `LAB_CONFIG_JSON` and `LAB_WRITE_KEY` with `AWS_LAB_SETTINGS` unset. [Setup and workflow steps](aws-runbook.md)
 
 ## Build, scan, and release
 

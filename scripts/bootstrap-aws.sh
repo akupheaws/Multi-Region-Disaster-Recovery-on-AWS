@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-account=${1:?Usage: scripts/bootstrap-aws.sh ACCOUNT_ID PREFIX}
+account=${1:?Usage: scripts/bootstrap-aws.sh ACCOUNT_ID [PREFIX] [--checkout-code]}
 prefix=${2:-northline-aws}
+secrets=(db-admin db-runtime)
+case ${3:-} in
+  --checkout-code) secrets+=(checkout-code) ;;
+  '') ;;
+  *) echo 'Use --checkout-code to add the managed lab checkout secret.' >&2; exit 2 ;;
+esac
 [[ $account =~ ^[0-9]{12}$ && $prefix =~ ^[a-z][a-z0-9-]{2,15}[a-z0-9]$ ]]
 actual=$(aws --region us-east-1 sts get-caller-identity --query Account --output text)
 [[ "$actual" == "$account" ]] || { echo 'AWS identity is in a different account.' >&2; exit 1; }
@@ -28,7 +34,7 @@ aws --region us-east-1 s3api put-bucket-encryption --bucket "$bucket" --expected
 umask 077
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-for name in db-admin db-runtime; do
+for name in "${secrets[@]}"; do
   secret="$prefix/$name"
   if aws --region us-east-1 secretsmanager describe-secret --secret-id "$secret" >"$scratch/metadata" 2>"$scratch/error"; then
     jq -e --arg prefix "$prefix" '(.DeletedDate | not) and any(.Tags[]?; .Key == "Project" and .Value == $prefix)' "$scratch/metadata" >/dev/null || {
@@ -61,7 +67,7 @@ for attempt in $(seq 1 40); do
     if [[ ! -e $root/infra/backend.hcl ]]; then
       sed "s/northline-aws-123456789012-tfstate/$bucket/" "$root/infra/backend.hcl.example" > "$root/infra/backend.hcl"
     fi
-    echo "State bucket $bucket and both regional secrets are ready."
+    echo "State bucket $bucket and lab secrets are ready."
     exit 0
   fi
   sleep 3

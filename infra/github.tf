@@ -6,11 +6,12 @@ resource "aws_iam_openid_connect_provider" "github" {
 
 data "aws_iam_openid_connect_provider" "github" {
   count = var.create_github_oidc_provider ? 0 : 1
-  url   = "https://token.actions.githubusercontent.com"
+  arn   = "arn:aws:iam::${var.account_id}:oidc-provider/token.actions.githubusercontent.com"
 }
 
 locals {
   github_identity_arn = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
+  github_environments = toset(["aws-deploy", "aws-game-day"])
   service_arns        = concat(values(module.east.services), values(module.west.services))
   all_ecs_tasks = [for region, label in { (local.east_region) = "east", (local.west_region) = "west" } :
     "arn:aws:ecs:${region}:${var.account_id}:task/${var.prefix}-${label}/*"
@@ -18,9 +19,10 @@ locals {
 }
 
 resource "aws_iam_role" "github" {
-  for_each             = toset(["aws-deploy", "aws-game-day"])
+  for_each             = local.github_environments
   name                 = "${var.prefix}-${each.key}"
   max_session_duration = 3600
+  permissions_boundary = var.workload_boundary_arn
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -35,6 +37,32 @@ resource "aws_iam_role" "github" {
         }
       }
     }]
+  })
+}
+
+data "aws_secretsmanager_secret" "checkout_code" {
+  count = var.publish_lab_config ? 1 : 0
+  name  = "${var.prefix}/checkout-code"
+}
+
+resource "aws_iam_role_policy" "workflow_settings" {
+  for_each = var.publish_lab_config ? local.github_environments : toset([])
+  name     = "read-lab-settings"
+  role     = aws_iam_role.github[each.key].name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = aws_ssm_parameter.lab_config[0].arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = data.aws_secretsmanager_secret.checkout_code[0].arn
+      }
+    ]
   })
 }
 

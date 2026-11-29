@@ -1,33 +1,35 @@
 module "east" {
-  source              = "./modules/region"
-  name                = "${var.prefix}-east"
-  prefix              = var.prefix
-  region              = local.east_region
-  vpc_cidr            = local.east_vpc
-  peer_cidr           = local.west_vpc
-  certificate_arn     = aws_acm_certificate_validation.east.certificate_arn
-  writer_endpoint     = data.aws_rds_global_cluster.writer.endpoint
-  database_name       = local.database
-  runtime_secret_arn  = data.aws_secretsmanager_secret.runtime_east.arn
-  admin_secret_arn    = data.aws_secretsmanager_secret.admin.arn
-  database_admin      = local.admin_name
-  write_access_sha256 = trimspace(var.write_access_sha256)
+  source                = "./modules/region"
+  name                  = "${var.prefix}-east"
+  prefix                = var.prefix
+  region                = local.east_region
+  vpc_cidr              = local.east_vpc
+  peer_cidr             = local.west_vpc
+  certificate_arn       = aws_acm_certificate_validation.east.certificate_arn
+  writer_endpoint       = data.aws_rds_global_cluster.writer.endpoint
+  database_name         = local.database
+  runtime_secret_arn    = data.aws_secretsmanager_secret.runtime_east.arn
+  admin_secret_arn      = data.aws_secretsmanager_secret.admin.arn
+  database_admin        = local.admin_name
+  write_access_sha256   = trimspace(var.write_access_sha256)
+  workload_boundary_arn = var.workload_boundary_arn
 }
 
 module "west" {
-  source              = "./modules/region"
-  providers           = { aws = aws.west }
-  name                = "${var.prefix}-west"
-  prefix              = var.prefix
-  region              = local.west_region
-  vpc_cidr            = local.west_vpc
-  peer_cidr           = local.east_vpc
-  certificate_arn     = aws_acm_certificate_validation.west.certificate_arn
-  writer_endpoint     = data.aws_rds_global_cluster.writer.endpoint
-  database_name       = local.database
-  runtime_secret_arn  = data.aws_secretsmanager_secret.runtime_west.arn
-  database_admin      = local.admin_name
-  write_access_sha256 = trimspace(var.write_access_sha256)
+  source                = "./modules/region"
+  providers             = { aws = aws.west }
+  name                  = "${var.prefix}-west"
+  prefix                = var.prefix
+  region                = local.west_region
+  vpc_cidr              = local.west_vpc
+  peer_cidr             = local.east_vpc
+  certificate_arn       = aws_acm_certificate_validation.west.certificate_arn
+  writer_endpoint       = data.aws_rds_global_cluster.writer.endpoint
+  database_name         = local.database
+  runtime_secret_arn    = data.aws_secretsmanager_secret.runtime_west.arn
+  database_admin        = local.admin_name
+  write_access_sha256   = trimspace(var.write_access_sha256)
+  workload_boundary_arn = var.workload_boundary_arn
 }
 
 resource "aws_vpc_peering_connection" "east_west" {

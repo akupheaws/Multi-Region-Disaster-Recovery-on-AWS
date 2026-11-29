@@ -56,13 +56,13 @@ Trace the API’s connection to the global writer endpoint. Show a test checkout
 
 ### 3:55-4:45 | Build the foundation with Terraform
 
-I provision the lab from one Terraform project. I start by checking the AWS account, the public DNS zone, and the Aurora PostgreSQL version in both Regions. Then I review the plan for the regional networks, peering, load balancers, ECS services, and the Aurora global cluster.
+I set up GitHub’s OIDC trust once in the AWS Console. Then I open **Provision AWS lab** in GitHub Actions. The workflow signs in with a temporary AWS role, checks the Aurora PostgreSQL version in both Regions, and generates a Terraform plan. I review it and use the workflow again to apply it.
 
 Terraform stores its state in a versioned S3 bucket. The checkout tasks get the database credential from Secrets Manager when they start. The ECS services start empty so the infrastructure can be provisioned before the first application image is published.
 
 **On screen**
 
-Show the preflight result and the Terraform plan summary. Cut to the two ECS clusters and to Aurora with Virginia marked as writer. Keep credential values out of frame.
+Show the completed CloudFormation identity stack, then the OIDC sign-in and Terraform plan in **Provision AWS lab**. Cut to the two ECS clusters and to Aurora with Virginia marked as writer.
 
 ### 4:45-6:15 | Show what can stop a release
 
@@ -162,7 +162,7 @@ With the baseline restored, I use Locust to send a burst of browsing and checkou
 
 **On screen**
 
-Show the writer and shared storefront back in Virginia. Cut to the Locust results and the ECS task-count chart. Use the observed scaling activity and 95th-percentile latency.
+Show the writer and shared storefront back in Virginia. Run **load-test** in **AWS failover game day**, then use the Locust report and ECS task-count chart for the observed scaling activity and 95th-percentile latency.
 
 ### 12:50-13:25 | Give the business its answer
 

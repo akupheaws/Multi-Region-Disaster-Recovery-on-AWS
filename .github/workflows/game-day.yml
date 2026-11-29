@@ -13,6 +13,7 @@ on:
           - planned-writer
           - full-region
           - restore
+          - load-test
       allow_data_loss:
         description: Allow the full-region drill to force-promote the synthetic database
         type: boolean
@@ -36,21 +37,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Select the game-day role
+        id: lab
+        env:
+          AWS_LAB_SETTINGS: ${{ vars.AWS_LAB_SETTINGS }}
+          LEGACY_LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
+        run: ./scripts/github-lab.sh aws-game-day
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      - name: Install Locust for the load test
+        if: inputs.scenario == 'load-test'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/northline-locust"
+          "$RUNNER_TEMP/northline-locust/bin/pip" install 'locust==2.47.0'
+      - name: Sign in to AWS through OIDC
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
-          role-to-assume: ${{ fromJSON(vars.LAB_CONFIG_JSON).gameDayRoleArn }}
-          allowed-account-ids: ${{ fromJSON(vars.LAB_CONFIG_JSON).accountId }}
+          role-to-assume: ${{ steps.lab.outputs.role_arn }}
+          allowed-account-ids: ${{ steps.lab.outputs.account_id }}
           aws-region: us-east-1
           role-session-name: northline-drill-${{ github.run_id }}
+      - name: Load the lab configuration and checkout code
+        env:
+          LEGACY_LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
+          LEGACY_LAB_WRITE_KEY: ${{ secrets.LAB_WRITE_KEY }}
+        run: ./scripts/github-lab.sh runtime
       - name: Exercise the selected lab fault
+        if: inputs.scenario != 'load-test'
         env:
           SCENARIO: ${{ inputs.scenario }}
           ALLOW_DATA_LOSS: ${{ inputs.allow_data_loss }}
-          LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
-          LAB_WRITE_KEY: ${{ secrets.LAB_WRITE_KEY }}
           EVIDENCE_DIR: ${{ runner.temp }}/northline-evidence
         run: |
           if [[ "$SCENARIO" == full-region && "$ALLOW_DATA_LOSS" == true ]]; then
@@ -58,6 +75,17 @@ jobs:
           else
             ./scripts/game-day.sh "$SCENARIO"
           fi
+      - name: Run the Locust checkout workload
+        if: inputs.scenario == 'load-test'
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/northline-evidence
+        run: |
+          : "${LAB_WRITE_KEY:?Set the checkout code for the load test.}"
+          root="$PWD"
+          source ./scripts/lab-env.sh
+          mkdir -p "$EVIDENCE_DIR"
+          "$RUNNER_TEMP/northline-locust/bin/locust" -f load/locustfile.py --host "$shop" --headless \
+            --users 20 --spawn-rate 3 --run-time 3m --csv "$EVIDENCE_DIR/locust" --html "$EVIDENCE_DIR/locust.html"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

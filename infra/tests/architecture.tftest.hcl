@@ -85,3 +85,23 @@ run "manual_only_writer" {
     error_message = "Disabling automation must remove the alarm trigger."
   }
 }
+
+run "managed_github_workflows" {
+  command = plan
+  variables {
+    publish_lab_config    = true
+    workload_boundary_arn = "arn:aws:iam::123456789012:policy/northline-test-workload-boundary"
+  }
+
+  assert {
+    condition = (
+      aws_ssm_parameter.lab_config[0].name == "/northline-test/lab-config" &&
+      data.aws_secretsmanager_secret.checkout_code[0].name == "northline-test/checkout-code" &&
+      length(aws_iam_role_policy.workflow_settings) == 2 &&
+      alltrue([for role in aws_iam_role.github : role.permissions_boundary == var.workload_boundary_arn]) &&
+      aws_iam_role.probe.permissions_boundary == var.workload_boundary_arn &&
+      aws_iam_role.arc.permissions_boundary == var.workload_boundary_arn
+    )
+    error_message = "Managed workflows must publish configuration and use bounded roles to read it."
+  }
+}

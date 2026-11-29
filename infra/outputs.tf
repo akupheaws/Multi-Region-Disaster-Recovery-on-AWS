@@ -1,6 +1,5 @@
-output "lab" {
-  description = "Non-secret deployment and drill settings. Use as the GitHub LAB_CONFIG_JSON variable."
-  value = {
+locals {
+  lab_config = {
     accountId = var.account_id
     prefix    = var.prefix
     url       = "https://${var.shop_hostname}"
@@ -33,4 +32,24 @@ output "lab" {
     deployRoleArn     = aws_iam_role.github["aws-deploy"].arn
     gameDayRoleArn    = aws_iam_role.github["aws-game-day"].arn
   }
+}
+
+resource "aws_ssm_parameter" "lab_config" {
+  count = var.publish_lab_config ? 1 : 0
+  name  = "/${var.prefix}/lab-config"
+  type  = "String"
+  tier  = "Standard"
+  value = jsonencode(local.lab_config)
+
+  lifecycle {
+    precondition {
+      condition     = length(jsonencode(local.lab_config)) <= 4096
+      error_message = "The lab configuration exceeds the Standard Systems Manager parameter size."
+    }
+  }
+}
+
+output "lab" {
+  description = "Non-secret deployment and drill settings. Managed GitHub workflows read the same values from Systems Manager."
+  value       = local.lab_config
 }

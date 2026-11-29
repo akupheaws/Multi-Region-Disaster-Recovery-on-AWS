@@ -1,214 +1,130 @@
 # Northline Supply on AWS
 
-Deployment, failover, and recovery runbook
+Deployment, failover, and recovery runbook | GitHub Actions
 
-Use this runbook to deploy the Black Friday storefront to N. Virginia and Oregon, exercise failure from an external client, return the Aurora writer to Virginia, and remove the lab. Run shell commands from the project root in Bash.
+Set up GitHub’s AWS identity once in the AWS Console. Then use the repository’s **Actions** tab to plan and provision the two Regions, release the storefront, run the failover and load tests, and remove the lab.
 
-## 1. Prepare the account, repository, and DNS
+## 1. Set up OIDC in the AWS Console
 
-- Use a sandbox AWS account and an AWS CLI v2 profile authorized to provision the lab. Install Terraform 1.11 or newer, Node.js 22 or newer, Python 3, GitHub CLI, `jq`, `rg`, OpenSSL, and `dig`. Sign in to GitHub CLI with access to your repository. The local build, scan, and release commands use Docker.
-- Create an empty GitHub repository for this project with `main` as its default branch. Push the source, including `.github/workflows` and the Terraform lockfile. The AWS roles are tied to this repository and two GitHub environments.
-- Use a public Route 53 hosted zone delegated from your registrar or parent zone. Pick an unused subdomain for the shop, such as `shop.example.com`. Terraform also creates `east.shop.example.com` and `west.shop.example.com` and requests ACM certificates in both AWS Regions. Use the real domain everywhere you see this example. [ACM DNS validation](https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html)
+Use a dedicated AWS sandbox and a console identity that can create CloudFormation stacks and IAM roles. Find the ID of an existing public Route 53 hosted zone that your registrar or parent zone has delegated. Choose an unused subdomain such as `shop.example.com`. The lab also uses `east.shop.example.com` and `west.shop.example.com`.
 
-```bash
-export AWS_PROFILE=your-sandbox-profile
-export LAB_ACCOUNT_ID=123456789012
-export LAB_PREFIX=northline-aws
-aws --region us-east-1 sts get-caller-identity
-cp infra/terraform.tfvars.example infra/terraform.tfvars
-```
+1. In **IAM → Identity providers**, look for `token.actions.githubusercontent.com`. If it exists, add the `sts.amazonaws.com` audience if needed and use **reuse** for `OidcProviderMode`. If the provider is absent, use **create**.
+2. Download the CloudFormation template. In **CloudFormation** in **US East (N. Virginia)**, choose **Create stack → With new resources (standard)**. Upload the downloaded template and continue. [Download the bootstrap template](https://raw.githubusercontent.com/akupheaws/Multi-Region-Disaster-Recovery-on-AWS/main/infra/oidc-bootstrap.yml)
+3. Name the stack `northline-github-oidc`. Enter your hosted-zone ID and shop hostname, and choose the provider mode from step 1. Keep the repository subject default for this repository. The default lab prefix is `northline-aws` and the Aurora PostgreSQL version is `16.12`. A fork needs its own exact OIDC repository subject. [GitHub OIDC subjects](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
+4. Review the named IAM resources, acknowledge the IAM capability, and create the stack. When the stack reaches **CREATE_COMPLETE**, open **Outputs** and copy **GitHubVariableValue**. It contains the provisioning role ARN and non-secret lab settings.
 
-Run service checks before provisioning. Select the same Aurora PostgreSQL 16 version in both Regions and use it in `terraform.tfvars`. The values in the example file are starting inputs for your account.
-
-```bash
-./scripts/preflight.sh "$LAB_ACCOUNT_ID" 16.12
-```
-
-The check verifies the selected engine version and Serverless v2 availability. Review Fargate On-Demand vCPU quota in each Region, allowing room for running and replacement tasks. The default lab uses two public and two internal ALBs total, two NAT gateways per Region, two Aurora instances per Region, and one ARC Region switch plan. Plan the recording window and cleanup around the running charges. [AWS Pricing Calculator](https://calculator.aws/)
+The provider validates GitHub’s OIDC tokens. The provisioning role trusts this repository’s `aws-infra` environment and can manage the lab’s services in Virginia and Oregon. The stack also creates a permissions boundary for the roles Terraform creates later. [GitHub OIDC with AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
 
 <!-- pagebreak -->
 
-## 2. Configure Terraform and credentials
+## 2. Configure the GitHub repository
 
-Populate `infra/terraform.tfvars` with the sandbox account, prefix, hosted-zone ID, real shop hostname, matched Aurora version, and checkout digest. Use an AWS profile with access to the same account.
+1. Open the repository’s **Settings → Environments**. Create `aws-infra`, `aws-deploy`, and `aws-game-day`. In each environment, under **Deployment branches and tags**, choose **Selected branches and tags** and add `main` as an allowed branch.
+2. Open **Settings → Secrets and variables → Actions → Variables**. Choose **New repository variable** and name it `AWS_LAB_SETTINGS`. Paste the whole **GitHubVariableValue** from CloudFormation as its value and save.
 
-For a new GitHub repository, use its immutable repository subject. Run this after your repository exists and copy the result into `github_repository_subject`. Use the legacy `OWNER/REPO` form only if your repository still emits it. [GitHub OIDC subject formats](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
+After this setup, each workflow signs in through its own role. GitHub exchanges an OIDC token for temporary AWS credentials. The copy-and-paste value is the settings JSON from the stack output.
 
-```bash
-gh api repos/OWNER/REPO --jq \
-  '.owner.login+"@"+(.owner.id|tostring)+"/"+.name+"@"+(.id|tostring)'
-aws iam list-open-id-connect-providers \
-  --query "OpenIDConnectProviderList[?contains(Arn,'token.actions.githubusercontent.com')].Arn"
-```
+- **aws-infra** runs Terraform and prepares the state bucket and Secrets Manager values.
+- **aws-deploy** pushes the scanned images to ECR, releases the ECS services, and verifies orders.
+- **aws-game-day** runs the controlled faults, records recovery evidence, and runs the load test.
 
-If the provider exists, keep `create_github_oidc_provider = false` and confirm its audience includes `sts.amazonaws.com`. If the sandbox needs its own provider, set the variable to true. That makes the provider part of the Terraform lifecycle for this lab.
-
-Generate a checkout code and keep it in a password manager. Put only the printed hash in `write_access_sha256`. The lab accepts the code for placing test orders and reading receipts.
-
-```bash
-export LAB_WRITE_KEY=$(openssl rand -hex 24)
-printf '%s' "$LAB_WRITE_KEY" | openssl dgst -sha256
-```
-
-Bootstrap the S3 state bucket and the database secrets. The runtime credential replicates to Oregon. The administrative credential stays in Virginia and is passed into Terraform ephemerally through the database write-only argument.
-
-```bash
-./scripts/bootstrap-aws.sh "$LAB_ACCOUNT_ID" "$LAB_PREFIX"
-./scripts/package-probe.sh
-terraform -chdir=infra init -backend-config=backend.hcl
-./scripts/tf.sh plan -out=provision.tfplan
-./scripts/tf.sh apply provision.tfplan
-```
-
-Review the saved plan before applying. The Terraform deployment creates the load balancers, DNS records, private networks, Aurora, and empty ECS services. This may take several minutes. Apply retries use the same backend and the same generated credentials. Use `./scripts/tf.sh` for live plans and applies so Terraform can read the administrative secret for that invocation.
+Terraform creates the two application workflow roles. It publishes their non-secret lab settings in Systems Manager Parameter Store. The workflows retrieve the generated checkout code from Secrets Manager. The role ARN, hosted-zone ID, and hostname come from the same settings JSON. [GitHub deployment environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
 <!-- pagebreak -->
 
-## 3. Release and verify both Regions
+## 3. Provision, release, and verify
 
-In GitHub, create the environments `aws-deploy` and `aws-game-day`. Restrict both to the `main` branch. Configure required reviewers if supported by your repository plan. Add the same checkout code as the `LAB_WRITE_KEY` secret in both environments. The role and region configuration below is a repository variable.
+1. Open **Actions → Validate AWS lab** for the `main` commit. Confirm **validation** and **container-scan** passed. The container job places a test order through the built images and checks its UUID replay.
+2. Open **Provision AWS lab → Run workflow** on `main`. Choose **plan** and review the Terraform plan in the job log. On the first run, the workflow initializes the private, encrypted S3 state bucket and generates the database and checkout secrets. The plan previews the workload changes and checks the selected Aurora version in both Regions.
+3. Run **Provision AWS lab** again with **apply** when ready. The job creates a fresh plan and applies it. AWS creates the load balancers, DNS records, networks, Aurora clusters, and empty ECS services. Review the plan for running charges before applying. [AWS Pricing Calculator](https://calculator.aws/)
+4. Run **Deploy AWS storefront and checkout** from `main` with **Initialize or migrate the PostgreSQL schema** selected. The workflow builds and scans both release images with Trivy. After they pass, it signs in through OIDC, pushes to ECR in both Regions, initializes the schema, then rolls out Oregon before Virginia.
+5. Read the deploy job’s three receipts. Look for one from each direct regional URL and one from the shared URL in Virginia. These prove the two application deployments can reach the writer. Check the shared URL in your browser before starting a drill.
 
-```bash
-terraform -chdir=infra output -json lab | jq -c . | gh variable set LAB_CONFIG_JSON
-```
+The **Artifacts** section contains **container-scans-1** for the first run attempt. The archive has reports for the storefront and checkout images, plus `images.json` when both scans pass. A high or critical vulnerability with a published fix stops the release before AWS sign-in.
 
-1. In **Actions**, open **Validate AWS lab** for the commit on `main` you want to release. Confirm both jobs passed. The **container-scan** job scans both images, starts them with read-only filesystems, and confirms that retrying a checkout UUID returns the same test receipt.
-2. Run **Deploy AWS storefront and checkout** from `main` with **Initialize or migrate the PostgreSQL schema** selected. The workflow builds both release images and scans them with Trivy. Then it assumes a short-lived AWS role through OIDC, pushes the scanned images to both ECR Regions, runs the schema task, and rolls out Oregon before Virginia. ECS deployment failures surface even if the service rolls back successfully.
-3. Check the three verification records in the deployment job. There should be a receipt from each direct regional hostname and one from the shared shop URL in Virginia. After a release, each service starts with at least two tasks and can scale to six.
-
-Download **container-scans-1** from the workflow run's **Artifacts** section. The suffix matches the run attempt. The archive includes `storefront.json`, `checkout.json`, and `images.json` when both scans pass. A high or critical finding with a published fix blocks release before AWS sign-in. [Project guide](https://github.com/akupheaws/Multi-Region-Disaster-Recovery-on-AWS/blob/main/docs/project-guide.md#build-scan-and-release)
-
-If you prefer to deploy from your shell, an AWS principal with the deployment permissions can run `./scripts/deploy.sh` with `LAB_WRITE_KEY` exported and Docker running.
-
-```bash
-lab=$(terraform -chdir=infra output -json lab)
-shop=$(jq -r .url <<<"$lab")
-east=$(jq -r .regions.east.url <<<"$lab")
-west=$(jq -r .regions.west.url <<<"$lab")
-curl -fsS "$east/api/status" | jq .
-curl -fsS "$west/api/status" | jq .
-curl -fsS "$shop/api/status" | jq .
-dig +short CNAME "${shop#https://}"
-```
-
-Both direct responses should show `regionalApi` and `checkoutReady` as true. The shared hostname should return `us-east-1`. View the lab's CloudWatch dashboard and verify the Region switch plan evaluation is clear before recording.
+To place a browser order for the recording, open Secrets Manager in N. Virginia and retrieve the value of `northline-aws/checkout-code`, using your prefix if you changed it. Enter it in the storefront’s lab code field. The workflows read the code directly from AWS. Keep the secret value out of the recording.
 
 <!-- pagebreak -->
 
-## 4. Run the failover exercises
+## 4. Run the application and switchover drills
 
-Start each exercise from a healthy Virginia writer, two verified application Regions, and a shared URL answering in Virginia. Run **AWS failover game day** from GitHub Actions, or run the corresponding command below with the lab code exported. The GitHub runner provides an external observer. Keep live changes and game days serialized.
+Choose **Actions → AWS failover game day → Run workflow** on `main`. Select one scenario at a time. Start with the writer in Virginia, the shared URL serving from Virginia, and both regional URLs able to place a test order. Start with **single-task**, then move on to the regional tests.
 
-### Single-task failure
+### One failed checkout task
 
-```bash
-./scripts/game-day.sh single-task
-```
+Choose **single-task**. The workflow stops one Virginia checkout task. ECS starts a replacement and the internal load balancer can keep routing to healthy tasks in Virginia. Find the stopped and replacement task identifiers in the run artifact. Confirm a receipt from Virginia.
 
-The script stops one Virginia checkout task. Look for a replacement task ARN in the artifact and a confirmed order in Virginia. The internal ALB and ECS handle recovery within the Region.
+### Unavailable regional checkout path
 
-### Regional checkout failure
+Choose **regional-checkout**. The Virginia internal load balancer returns a temporary HTTP 503. When the regional health probe fails, Route 53 can return Oregon for new DNS lookups. Oregon’s checkout API can still reach the Virginia writer. Capture the same public URL, the Oregon Region field, and the first new Oregon receipt. Existing connections and cached DNS answers can delay the switch for some shoppers.
 
-```bash
-./scripts/game-day.sh regional-checkout
-```
+### Planned Aurora writer switchover
 
-The Virginia internal ALB returns a temporary 503. Route 53 sees the failed regional readiness probe and starts answering with Oregon while Virginia remains the database writer. Capture the same shop URL, the Oregon region field, and a new Oregon receipt. Fresh DNS queries and established connections can change at different times.
-
-### Planned writer switch
-
-```bash
-./scripts/game-day.sh planned-writer
-```
-
-Aurora catches up the secondary and moves the writer to Oregon. The public shop remains in Virginia. Confirm that the Virginia checkout API reconnects to the stable Aurora writer hostname, places a new order, and reads earlier receipts. The script switches the writer back after gathering evidence. [Aurora switchover and failover](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html)
+Choose **planned-writer**. Aurora synchronizes the secondary and moves the writer to Oregon. The public shop remains in Virginia. Verify that checkout reconnects to the global writer endpoint, confirms a new order, and reads earlier receipts. The drill switches the writer back after collecting evidence. [Aurora switchover and failover](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html)
 
 <!-- pagebreak -->
 
-## 5. Exercise automatic database recovery
+## 5. Exercise automatic recovery to Oregon
 
-This drill can lose recent acknowledged test orders. Use the lab's synthetic inventory and receipts. In Actions choose **full-region** and enable **Allow the full-region drill to force-promote the synthetic database**. For a local run use the explicit flag.
+Use the sandbox and its synthetic orders. An Aurora failover can lose recent acknowledged writes that have yet to replicate. In **AWS failover game day**, choose **full-region** and select **Allow the full-region drill to force-promote the synthetic database**.
 
-```bash
-./scripts/game-day.sh full-region --allow-data-loss
-```
+1. The script makes Virginia’s public listener return HTTP 503 and adds a temporary rule denying TCP 5432 to the lab’s Virginia database subnets. These faults isolate the storefront and database client path. The Aurora storage layer can continue replicating during the simulation.
+2. Route 53 starts returning Oregon while its regional health checks pass. The Oregon storefront can serve the catalog while checkout waits on the writer.
+3. A Lambda observer in Oregon checks the two Virginia paths, Oregon’s storefront and database reachability, and whether the Oregon cluster is eligible for promotion. Two qualifying one-minute CloudWatch datapoints trigger the ARC Region switch plan. Missing observations do not count toward promotion.
+4. Watch **PromoteWestWriter**. After Aurora promotes Oregon, both APIs can reconnect through the same writer endpoint. Verify the new Oregon receipt and the checkout replay in the workflow artifact. [ARC alarm triggers](https://docs.aws.amazon.com/r53recovery/latest/dg/working-with-rs-triggers.html) · [Aurora execution block](https://docs.aws.amazon.com/r53recovery/latest/dg/aurora-global-database-block.html)
 
-1. The script makes Virginia's public listener return 503 and adds a temporary deny rule on TCP 5432 to this lab's Virginia database subnets. The fault isolates the application and database client path. AWS infrastructure and Aurora replication may continue operating during the simulation.
-2. Route 53 sends new DNS lookups to Oregon. The storefront can serve the bundled catalog while checkout reconnects.
-3. A Lambda observer in Oregon verifies that Virginia's storefront and database path both fail, that Oregon's storefront and replica are reachable, and that Virginia is still the current writer. Two qualifying one-minute CloudWatch datapoints trigger the ARC plan. Missing observations do not count toward promotion. Watch the **PromoteWestWriter** step.
-4. After Aurora promotes Oregon, the API reconnects through the same writer endpoint. Confirm a new order and replay its ID to check that it returns the same receipt. The drill exports the ARC execution and reconciles acknowledged order IDs against the new writer. [ARC alarm triggers](https://docs.aws.amazon.com/r53recovery/latest/dg/working-with-rs-triggers.html) · [Aurora execution block](https://docs.aws.amazon.com/r53recovery/latest/dg/aurora-global-database-block.html)
+The workflow removes the Virginia database network fault, waits for both clusters to be ready, switches the writer back through ARC, and restores Virginia’s public listener. DNS returns to Virginia as health checks pass. Allow at least five minutes and confirm the alarm is back to **OK** before another automatic failover exercise.
 
-Wait five minutes between automatic activations and check that the alarm is back to OK before repeating the full drill.
-
-The normal return opens the Virginia database path, waits for both clusters to be ready, performs a planned writer switchover through ARC, then restores the Virginia listener. The shop's DNS preference returns to Virginia after it passes health checks.
-
-If a run is interrupted, check both listeners, the Virginia database ACL, and the ARC execution. When ARC has settled, use the **restore** scenario or run `./scripts/game-day.sh restore`. The restore command removes the lab's fault settings and verifies the shared URL in Virginia.
+If a run is interrupted, wait for any ARC operation to settle. Then run **AWS failover game day → restore** and verify that the shared URL and Aurora writer are both back in Virginia.
 
 <!-- pagebreak -->
 
 ## 6. Measure recovery and capacity
 
-Download the workflow artifact or open the local `evidence` directory. Run one drill at a time and keep its evidence with the recorded footage.
+In the successful or interrupted game-day run, download the **northline** scenario artifact. Keep the same run’s evidence with your recording.
 
-- **checkout.jsonl** records DNS answers, serving Region, responding task, and accepted order IDs from the external observer.
-- **result.json** records time from fault injection to the first successful catalog in the expected Region and the first observed new order there. For writer drills, the checkout measurement starts at fault injection and counts a qualifying order only after the new writer has been observed.
-- **reconciliation.json** reports recovered, missing, and unknown receipts. An unknown lookup indicates a test or availability error and needs a repeat lookup. A missing acknowledgment gives a concrete data-loss observation.
-- **arc-west.json** and **database-after.json** identify the completed recovery execution and actual Aurora writer.
+- **checkout.jsonl** captures DNS answers, serving Region, responding task, and the observer’s confirmed order IDs.
+- **result.json** measures from fault injection to the first catalog response and first qualifying new order in the expected Region. For writer drills, an order counts only after the new writer has been observed.
+- **receipt-after.json** contains a new order and a successful replay of the same UUID.
+- **reconciliation.json** reports recovered, missing, and unknown receipts. Look up unknown IDs again before treating them as lost. Record missing IDs and compare the acknowledgement times with the Aurora replication-lag chart.
+- **arc-west.json** and **database-after.json** show the ARC execution and the actual Aurora writer for the full-region drill.
 
-Target **120 seconds for browsing** and **300 seconds for a new confirmed checkout**. Compare the observed numbers against the targets. In the recording, say “no acknowledged orders were missing in this run” only when the ledger supports it. For a forced failover, pair the receipt count with the replica lag near the fault. A planned switch and a fault that leaves replication running can both show zero observed loss.
+Compare the observed times with **120 seconds for browsing** and **300 seconds for checkout**. If all recorded receipts were found, report that result for this run. A simulated network fault can leave the underlying database replication running.
 
-To rehearse the traffic surge, run Locust from a trusted machine with the checkout code exported. Use the shared URL and compare p95 latency, checkout success, and ECS task counts. Increase load only after establishing a baseline. Fixed synthetic stock can eventually sell out.
+### Test a burst of shopping traffic
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install locust
-TARGET_HOST="$shop" locust -f load/locustfile.py --headless \
-  --users 20 --spawn-rate 3 --run-time 3m --csv northline
-```
+After restoring the healthy baseline, choose **AWS failover game day → load-test**. Locust sends a mix of catalog requests and test orders from the runner, with 20 users ramping up at three per second for three minutes. Download `locust.html` and the CSV files from the run. Compare request rate, checkout success, and p95 latency with the ECS task count and CPU in CloudWatch. Synthetic stock can sell out if you repeat the test.
 
 <!-- pagebreak -->
 
-## 7. Restore and decommission
+## 7. Remove the lab from GitHub Actions
 
-1. Save the run artifacts and any Locust reports. End the load generator and confirm Virginia is the writer. Ensure the game-day workflow has finished and the shop returns to its baseline.
-2. Review and apply a destroy plan. This removes the lab resources in the workload state, including its DNS records, ECS services, database clusters, and images. The disposable database configuration skips final snapshots.
-3. Keep the state bucket while you verify cleanup. The separate bootstrap resources remain until you remove them deliberately.
+1. Save the Actions artifacts you want to keep. End any load test and confirm that Virginia is the Aurora writer. If a drill was interrupted, run **restore** after ARC settles. If you stopped before deploying the storefront, check the writer in the RDS console.
+2. Run **Provision AWS lab** on `main` with **destroy**. Select **Confirm removal of the synthetic lab workload**. The workflow plans and removes the lab’s resources, including its ECS services, ECR images, DNS records, and Aurora clusters. The disposable database skips final snapshots.
+3. Check the workflow result. In the AWS Console, confirm that both Regions have no lab ALBs, NAT gateways, Aurora clusters, or ECS services. Check ARC for the lab plan.
 
-```bash
-./scripts/game-day.sh restore
-./scripts/tf.sh plan -destroy -out=decommission.tfplan
-./scripts/tf.sh apply decommission.tfplan
-terraform -chdir=infra state list
-```
+Terraform keeps the CloudFormation identity stack, versioned S3 state bucket, and bootstrap secrets available for future runs. The existing Route 53 hosted zone stays in place. Registered ECS task-definition revisions can remain after their services are removed. Deregister unused revisions in the ECS console if you want to remove that metadata.
 
-If you stopped before the first release, verify the Aurora writer in RDS and start with the destroy plan.
+### Remove the bootstrap resources when finished
 
-Verify the Terraform state is empty. Check both Regions for the lab's Aurora clusters, ALBs, NAT gateways, Elastic IPs, and ECS services. Check ARC for the lab plan. ECR repositories in the destroy plan delete their images. ECS release task definitions are registered by the release script outside Terraform; deregister their unused revisions in both Regions if you want to remove the release metadata.
-
-For permanent cleanup, remove the Oregon replica from the Virginia runtime secret, then schedule deletion of the two Virginia secrets. Preserve the state bucket while you need your versioned recovery history. The preexisting hosted zone and a reused account-level GitHub provider are outside the workload state.
-
-```bash
-aws --region us-east-1 secretsmanager remove-regions-from-replication \
-  --secret-id "$LAB_PREFIX/db-runtime" --remove-replica-regions us-west-2
-aws --region us-east-1 secretsmanager delete-secret \
-  --secret-id "$LAB_PREFIX/db-runtime" --recovery-window-in-days 7
-aws --region us-east-1 secretsmanager delete-secret \
-  --secret-id "$LAB_PREFIX/db-admin" --recovery-window-in-days 7
-```
+- In Secrets Manager in N. Virginia, remove the Oregon replica of the lab’s **db-runtime** secret, then schedule deletion of **db-runtime**, **db-admin**, and **checkout-code**. Keep secrets while you still plan to use the lab. [Delete a Secrets Manager replica](https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_delete-secret.html)
+- If you have finished using the versioned state, empty and delete the specific **prefix-account-tfstate** bucket in S3. Keep it if you need its recovery history.
+- Delete the **northline-github-oidc** CloudFormation stack after the workload roles have been removed. The account-level GitHub provider is retained for reuse.
 
 <!-- pagebreak -->
 
-## Troubleshooting checkpoints
+## Troubleshooting
 
-**ACM is stuck in Pending validation.** Confirm that public DNS delegates the hosted zone correctly and resolves the generated validation CNAMEs. If the name is already used, choose a dedicated shop subdomain and review the plan again. [ACM troubleshooting](https://docs.aws.amazon.com/acm/latest/userguide/troubleshooting-DNS-validation.html)
+**GitHub cannot assume the provisioning role.** Compare the copied settings with CloudFormation’s outputs, confirm the run is on `main` in `aws-infra`, and check the exact repository subject and `sts.amazonaws.com` audience in IAM.
 
-**GitHub cannot assume the role.** Confirm the workflow ran from `main`, the environment name matches the role's exact OIDC subject, the account matches `LAB_CONFIG_JSON`, and the subject includes immutable IDs for a new repository. [GitHub OIDC for AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
+**Deploy or game day cannot read settings.** Wait for a successful **Provision AWS lab → apply**. In Systems Manager in N. Virginia, look for the lab’s **lab-config** parameter. Confirm the workflow environment matches its role and the repository variable points to the same account and prefix.
 
-**A scan blocked the release.** Open the **container-scans** artifact for that run attempt and check the package and fixed version. Update the affected dependency or base image, then run the release again. If the report is missing, check the build and scan step for its error.
+**ACM is stuck in Pending validation.** Confirm that public DNS delegates the hosted zone correctly and resolves the generated validation CNAME records. Recheck the zone and chosen subdomain before retrying. [ACM DNS validation](https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html)
 
-**A Fargate deployment never stabilizes.** In the failing Region inspect ECS service events and task stopped reasons. Check Fargate quota, image architecture, the ECR digest, subnet egress, and the execution role's local secret and log group permissions. [ECS load balancer troubleshooting](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/troubleshoot-service-load-balancers.html)
+**A scan blocked the release.** Download the **container-scans** artifact for that attempt and check the affected package and fixed version. Update the dependency or base image and run the release again.
 
-**Both stores browse and checkout is unavailable.** Check `/api/status` and the global cluster's writer. Review the bootstrap task's exit code and logs, then verify the selected writer's TLS connection and that both private networks can reach it on port 5432. After promotion, allow time for the database writer DNS and old connections to update.
+**Checkout is unavailable in both Regions.** Check the status panel, Aurora writer location, and the schema task result. Confirm the private route and TLS connection to the writer. Allow existing connections to refresh after promotion.
 
-**The full drill never promotes.** Check the Oregon probe's CloudWatch logs and the `EastOutageWithWestReady` metric. Confirm the alarm transitioned to ALARM after arming the trigger, and inspect the ARC plan evaluation and execution history. A healthy Virginia writer path during the checkout-only drill is expected to leave Aurora in Virginia.
+**The full drill never promotes.** Check the Oregon probe logs, the `EastOutageWithWestReady` metric, and the ARC plan’s execution history. Aurora stays in Virginia during the regional checkout-only drill.
+
+**You already provisioned with the earlier runbook.** Use the original prefix, hosted-zone ID, and hostname when adopting the Console stack and choose **reuse** for the provider. Apply the infrastructure and release the app to activate the AWS-generated checkout code. If the old Terraform state owns the account OIDC provider, the workflow preserves the provider and removes it from workload state. The existing deployment and game-day workflows can also continue using the previous `LAB_CONFIG_JSON` and `LAB_WRITE_KEY` settings while `AWS_LAB_SETTINGS` is unset.

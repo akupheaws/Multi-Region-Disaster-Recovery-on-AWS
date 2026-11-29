@@ -1,0 +1,57 @@
+name: Provision AWS lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Terraform operation for the lab workload
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+      confirm_destroy:
+        description: Confirm removal of the synthetic lab workload
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: northline-aws-live
+  cancel-in-progress: false
+
+jobs:
+  infrastructure:
+    if: github.ref == 'refs/heads/main'
+    environment: aws-infra
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the CloudFormation settings
+        id: lab
+        env:
+          AWS_LAB_SETTINGS: ${{ vars.AWS_LAB_SETTINGS }}
+        run: ./scripts/github-lab.sh aws-infra
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+      - name: Sign in to AWS through OIDC
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ steps.lab.outputs.role_arn }}
+          allowed-account-ids: ${{ steps.lab.outputs.account_id }}
+          aws-region: us-east-1
+          role-duration-seconds: 7200
+          role-session-name: northline-infra-${{ github.run_id }}
+      - name: Run the infrastructure operation
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
+        run: ./scripts/provision-lab.sh "$OPERATION"

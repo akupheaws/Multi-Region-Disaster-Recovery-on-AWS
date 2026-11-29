@@ -28,6 +28,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Select the deployment role
+        id: lab
+        env:
+          AWS_LAB_SETTINGS: ${{ vars.AWS_LAB_SETTINGS }}
+          LEGACY_LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
+        run: ./scripts/github-lab.sh aws-deploy
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
@@ -41,15 +47,19 @@ jobs:
           path: ${{ runner.temp }}/northline-image-reports/*.json
           if-no-files-found: ignore
           retention-days: 14
-      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      - name: Sign in to AWS through OIDC
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
-          role-to-assume: ${{ fromJSON(vars.LAB_CONFIG_JSON).deployRoleArn }}
-          allowed-account-ids: ${{ fromJSON(vars.LAB_CONFIG_JSON).accountId }}
+          role-to-assume: ${{ steps.lab.outputs.role_arn }}
+          allowed-account-ids: ${{ steps.lab.outputs.account_id }}
           aws-region: us-east-1
           role-session-name: northline-deploy-${{ github.run_id }}
+      - name: Load the lab configuration and checkout code
+        env:
+          LEGACY_LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
+          LEGACY_LAB_WRITE_KEY: ${{ secrets.LAB_WRITE_KEY }}
+        run: ./scripts/github-lab.sh runtime
       - name: Publish immutable images and verify both Regions
         env:
-          LAB_CONFIG_JSON: ${{ vars.LAB_CONFIG_JSON }}
-          LAB_WRITE_KEY: ${{ secrets.LAB_WRITE_KEY }}
           BOOTSTRAP_SCHEMA: ${{ inputs.bootstrap_schema }}
         run: ./scripts/deploy.sh "$RUNNER_TEMP/northline-image-reports/images.json"

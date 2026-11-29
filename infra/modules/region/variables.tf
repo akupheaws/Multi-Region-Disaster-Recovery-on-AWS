@@ -52,3 +52,8 @@ variable "database_admin" {
 variable "write_access_sha256" {
   type = string
 }
+
+variable "workload_boundary_arn" {
+  type    = string
+  default = null
+}

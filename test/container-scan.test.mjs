@@ -20,15 +20,20 @@ async function fixture(t, fixedVersion) {
   const awsMarker = join(dir, 'aws-called');
   await writeFile(join(dir, 'aws'), '#!/bin/sh\ntouch "$AWS_MARKER"\nexit 1\n', { mode: 0o755 });
   await writeFile(join(dir, 'docker'), `#!/usr/bin/env node
+const { execFileSync } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
+const { dirname, join } = require("node:path");
 const args = process.argv.slice(2);
 const service = args.at(-1).includes("storefront") || args.at(-1) === "${storefrontId}" ? "storefront" : "checkout";
 const id = service === "storefront" ? "${storefrontId}" : "${checkoutId}";
 if (args[0] === "buildx") {
-  const digest = service === "storefront" ? "${storefrontConfig}" : "${checkoutConfig}";
-  writeFileSync(args[args.indexOf("--metadata-file") + 1], JSON.stringify({"containerimage.config.digest": digest}));
-} else if (args[1] === "save") {
   process.exit(0);
+} else if (args[1] === "save") {
+  const archive = args[args.indexOf("--output") + 1];
+  const dir = dirname(archive);
+  const config = service === "storefront" ? "blobs/sha256/${storefrontConfig.slice(7)}" : "${checkoutConfig.slice(7)}.json";
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify([{ Config: config }]));
+  execFileSync("tar", ["-cf", archive, "-C", dir, "manifest.json"]);
 } else if (args[1] === "inspect") {
   console.log(id);
 } else if (args[0] === "run") {

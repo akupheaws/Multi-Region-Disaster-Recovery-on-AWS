@@ -18,14 +18,16 @@ for service in storefront checkout; do
   context=$service
   [[ "$service" != checkout ]] || context=checkout-api
   candidate="northline-build/$service:$tag"
-  docker buildx build --load --pull --platform linux/amd64 --tag "$candidate" \
-    --metadata-file "$tmp/$service-build.json" "$root/app/$context"
-  # Trivy reports the config digest. Docker may identify the local image by its index digest.
-  config_digest=$(jq -er '."containerimage.config.digest" | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' \
-    "$tmp/$service-build.json")
+  docker buildx build --load --pull --platform linux/amd64 --tag "$candidate" "$root/app/$context"
   image_id=$(docker image inspect --format '{{.Id}}' "$candidate")
   [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-  docker image save --output "$tmp/images/$service.tar" "$image_id"
+  archive="$tmp/images/$service.tar"
+  docker image save --output "$archive" "$image_id"
+  # Trivy reports the config digest. Docker may identify the local image by its index digest.
+  config_digest=$(tar -xOf "$archive" manifest.json | jq -er '
+    if length == 1 then .[0].Config else error("Expected one image in the Docker archive") end |
+    capture("^(blobs/sha256/)?(?<digest>[0-9a-f]{64})(\\.json)?$") | "sha256:\(.digest)"
+  ')
 
   docker run --rm --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,src=$tmp/images,dst=/images,readonly" \

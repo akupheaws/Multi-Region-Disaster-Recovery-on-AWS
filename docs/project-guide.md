@@ -42,7 +42,7 @@ Set up the GitHub environments, `LAB_CONFIG_JSON` repository variable, and `LAB_
 
 ## Build, scan, and release
 
-1. GitHub Actions builds both Docker images and captures their local image IDs.
+1. GitHub Actions builds both Docker images and records their local image IDs and configuration digests.
 2. A digest-pinned Trivy container scans the two local image archives for OS and dependency vulnerabilities. The scanner reads the exported images and uses a temporary vulnerability database cache. The script checks the report is for the expected image.
 3. A high or critical finding with a published fix blocks release. The JSON reports include all severities and unfixed findings, and GitHub retains them as the **container-scans** artifact for 14 days. Both images must pass before the script writes `images.json`.
 4. The deploy workflow configures AWS credentials through OIDC, then publishes the images identified in `images.json` to ECR in both Regions. ECS task definitions use the resulting ECR digests.

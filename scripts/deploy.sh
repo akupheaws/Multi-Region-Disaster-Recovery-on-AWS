@@ -17,14 +17,16 @@ tag=$(jq -er '.tag | select(type == "string" and test("^[a-zA-Z0-9_][a-zA-Z0-9_.
 [[ -z ${IMAGE_TAG:-} || $tag == "$IMAGE_TAG" ]]
 
 scanned_image() {
-  jq -er --arg service "$1" '.images[$service] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$manifest"
+  jq -er --arg service "$1" --arg field "$2" \
+    '.images[$service][$field] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$manifest"
 }
 
 # Resolve the scanned IDs before accessing AWS. The build tags can be changed independently.
 reports=$(dirname "$manifest")
 for service in storefront checkout; do
-  image_id=$(scanned_image "$service")
-  findings=$(jq -ce --arg id "$image_id" -f "$root/scripts/image-release-policy.jq" "$reports/$service.json")
+  image_id=$(scanned_image "$service" imageId)
+  config_digest=$(scanned_image "$service" configDigest)
+  findings=$(jq -ce --arg digest "$config_digest" -f "$root/scripts/image-release-policy.jq" "$reports/$service.json")
   if [[ $(jq -r length <<< "$findings") != 0 ]]; then
     printf '%s image failed the release policy.\n' "$service" >&2
     exit 1
@@ -43,7 +45,7 @@ for region in "$east" "$west"; do
 done
 
 for service in storefront checkout; do
-  image_id=$(scanned_image "$service")
+  image_id=$(scanned_image "$service" imageId)
   for region in "$east" "$west"; do
     image="$(registry "$region")/$prefix/$service:$tag"
     docker tag "$image_id" "$image"

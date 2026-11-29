@@ -18,7 +18,11 @@ for service in storefront checkout; do
   context=$service
   [[ "$service" != checkout ]] || context=checkout-api
   candidate="northline-build/$service:$tag"
-  docker buildx build --load --pull --platform linux/amd64 --tag "$candidate" "$root/app/$context"
+  docker buildx build --load --pull --platform linux/amd64 --tag "$candidate" \
+    --metadata-file "$tmp/$service-build.json" "$root/app/$context"
+  # Trivy reports the config digest. Docker may identify the local image by its index digest.
+  config_digest=$(jq -er '."containerimage.config.digest" | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' \
+    "$tmp/$service-build.json")
   image_id=$(docker image inspect --format '{{.Id}}' "$candidate")
   [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
   docker image save --output "$tmp/images/$service.tar" "$image_id"
@@ -29,9 +33,13 @@ for service in storefront checkout; do
     "$scanner" --cache-dir /cache image --input "/images/$service.tar" \
     --scanners vuln --format json --no-progress --timeout 5m > "$tmp/$service.json"
 
-  findings=$(jq -ce --arg id "$image_id" -f "$root/scripts/image-release-policy.jq" "$tmp/$service.json")
   mv "$tmp/$service.json" "$reports/$service.json"
-  printf '%s\n' "$image_id" > "$tmp/$service.id"
+  if ! findings=$(jq -ce --arg digest "$config_digest" -f "$root/scripts/image-release-policy.jq" "$reports/$service.json"); then
+    blocked=1
+    continue
+  fi
+  jq -n --arg image_id "$image_id" --arg config_digest "$config_digest" \
+    '{imageId: $image_id, configDigest: $config_digest}' > "$tmp/$service-release.json"
   count=$(jq -r length <<< "$findings")
   printf '%s %s · %s high or critical findings with a published fix\n' "$service" "$image_id" "$count"
   if (( count > 0 )); then
@@ -46,7 +54,7 @@ if (( blocked )); then
 fi
 
 # Publish the release manifest only after both images pass.
-jq -n --arg tag "$tag" --arg storefront "$(cat "$tmp/storefront.id")" \
-  --arg checkout "$(cat "$tmp/checkout.id")" \
-  '{tag: $tag, images: {storefront: $storefront, checkout: $checkout}}' > "$reports/images.json"
+jq -n --arg tag "$tag" --slurpfile storefront "$tmp/storefront-release.json" \
+  --slurpfile checkout "$tmp/checkout-release.json" \
+  '{tag: $tag, images: {storefront: $storefront[0], checkout: $checkout[0]}}' > "$reports/images.json"
 printf 'Both images passed. Reports and image IDs are in %s.\n' "$reports"

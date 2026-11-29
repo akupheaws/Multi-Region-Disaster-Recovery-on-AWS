@@ -9,6 +9,8 @@ import { test } from 'node:test';
 const scripts = new URL('../scripts/', import.meta.url);
 const storefrontId = 'sha256:' + 'a'.repeat(64);
 const checkoutId = 'sha256:' + 'b'.repeat(64);
+const storefrontConfig = 'sha256:' + 'c'.repeat(64);
+const checkoutConfig = 'sha256:' + 'd'.repeat(64);
 const releaseTag = 'test-release';
 
 async function fixture(t, fixedVersion) {
@@ -18,11 +20,16 @@ async function fixture(t, fixedVersion) {
   const awsMarker = join(dir, 'aws-called');
   await writeFile(join(dir, 'aws'), '#!/bin/sh\ntouch "$AWS_MARKER"\nexit 1\n', { mode: 0o755 });
   await writeFile(join(dir, 'docker'), `#!/usr/bin/env node
+const { writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 const service = args.at(-1).includes("storefront") || args.at(-1) === "${storefrontId}" ? "storefront" : "checkout";
 const id = service === "storefront" ? "${storefrontId}" : "${checkoutId}";
-if (args[0] === "buildx" || args[1] === "save") process.exit(0);
-if (args[1] === "inspect") {
+if (args[0] === "buildx") {
+  const digest = service === "storefront" ? "${storefrontConfig}" : "${checkoutConfig}";
+  writeFileSync(args[args.indexOf("--metadata-file") + 1], JSON.stringify({"containerimage.config.digest": digest}));
+} else if (args[1] === "save") {
+  process.exit(0);
+} else if (args[1] === "inspect") {
   console.log(id);
 } else if (args[0] === "run") {
   const isStorefront = args[args.indexOf("--input") + 1].includes("storefront");
@@ -30,7 +37,7 @@ if (args[1] === "inspect") {
     SchemaVersion: 2,
     ArtifactType: "container_image",
     Metadata: {
-      ImageID: isStorefront ? "${storefrontId}" : "${checkoutId}",
+      ImageID: isStorefront ? "${storefrontConfig}" : "${checkoutConfig}",
       ImageConfig: {os: "linux", architecture: "amd64"}
     },
     Results: [{
@@ -78,7 +85,13 @@ test('the scan keeps unfixed findings and records the IDs of both approved image
   const outcome = lab.run('build-and-scan-images.sh', [releaseTag, lab.reports]);
   assert.equal(outcome.status, 0, outcome.stderr);
   const manifest = JSON.parse(await readFile(join(lab.reports, 'images.json'), 'utf8'));
-  assert.deepEqual(manifest, { tag: releaseTag, images: { storefront: storefrontId, checkout: checkoutId } });
+  assert.deepEqual(manifest, {
+    tag: releaseTag,
+    images: {
+      storefront: { imageId: storefrontId, configDigest: storefrontConfig },
+      checkout: { imageId: checkoutId, configDigest: checkoutConfig }
+    }
+  });
   const report = JSON.parse(await readFile(join(lab.reports, 'checkout.json'), 'utf8'));
   assert.equal(report.Results[0].Vulnerabilities[0].Severity, 'HIGH');
 });

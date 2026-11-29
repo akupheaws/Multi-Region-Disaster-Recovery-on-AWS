@@ -47,12 +47,12 @@ terraform -chdir="$root/infra" init -input=false -lockfile=readonly \
 
 provider_address='aws_iam_openid_connect_provider.github[0]'
 if ! addresses=$(terraform -chdir="$root/infra" state list 2>"$scratch/state-error"); then
-  if ! rg -q 'No state file was found' "$scratch/state-error"; then
+  if ! grep -Fq 'No state file was found' "$scratch/state-error"; then
     cat "$scratch/state-error" >&2
     exit 1
   fi
 fi
-if rg -Fxq "$provider_address" <<<"$addresses"; then
+if grep -Fxq "$provider_address" <<<"$addresses"; then
   if [[ $operation == plan ]]; then
     # Keep the old provider visible in a preview without transferring state ownership.
     export TF_VAR_create_github_oidc_provider=true

@@ -42,7 +42,7 @@ for name in "${secrets[@]}"; do
       exit 1
     }
   else
-    if ! rg -q 'ResourceNotFoundException' "$scratch/error"; then
+    if ! grep -Fq 'ResourceNotFoundException' "$scratch/error"; then
       cat "$scratch/error" >&2
       exit 1
     fi

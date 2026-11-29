@@ -71,3 +71,21 @@ jobs:
           path: ${{ runner.temp }}/northline-image-reports/*.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Test checkout through both scanned containers
+        run: |
+          manifest="$RUNNER_TEMP/northline-image-reports/images.json"
+          checkout=$(jq -er '.images.checkout.imageId' "$manifest")
+          storefront=$(jq -er '.images.storefront.imageId' "$manifest")
+          cleanup() {
+            docker rm -f northline-ci-storefront northline-ci-checkout >/dev/null 2>&1 || true
+            docker network rm northline-ci >/dev/null
+          }
+          docker network create northline-ci
+          trap cleanup EXIT
+          docker run --detach --read-only --network northline-ci --name northline-ci-checkout \
+            --env CHECKOUT_STORE=memory --env LAB_REGION=ci "$checkout"
+          docker run --detach --read-only --network northline-ci --name northline-ci-storefront \
+            --publish 127.0.0.1::3000 --env LAB_REGION=ci \
+            --env CHECKOUT_API_ORIGIN=http://northline-ci-checkout:8080 "$storefront"
+          docker exec northline-ci-checkout node --input-type=module -e 'await import("pg")'
+          node scripts/smoke.mjs "http://$(docker port northline-ci-storefront 3000/tcp)" ci order 30

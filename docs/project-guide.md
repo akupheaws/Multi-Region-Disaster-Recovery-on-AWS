@@ -18,7 +18,7 @@ This lab runs a Black Friday storefront in N. Virginia and Oregon. Route 53 keep
 | Storefront | [`app/storefront`](../app/storefront/) | Serve the catalog and cart at port 3000, report regional health, and proxy order requests |
 | Checkout | [`app/checkout-api`](../app/checkout-api/) | Validate and save orders at port 8080. The same image supplies the one-off schema initialization task. |
 
-GitHub Actions builds Linux/amd64 images for the Fargate task definitions in [`compute.tf`](../infra/modules/region/compute.tf). Both Dockerfiles run the application as the non-root `node` user. ECS sets the container root filesystem to read-only. Checkout receives its regional runtime credential from Secrets Manager when its task starts. Use the same shop hostname in both Regions to keep the browser's cart and pending order available during the switch.
+GitHub Actions builds Linux/amd64 images for the Fargate task definitions in [`compute.tf`](../infra/modules/region/compute.tf). The final images use patched Debian packages, the Node.js runtime, and the files each service needs. The checkout build installs its dependencies with npm in a separate stage. Both services run as the non-root `node` user with a read-only root filesystem in ECS. Checkout receives its regional runtime credential from Secrets Manager when its task starts. Use the same shop hostname in both Regions to keep the browser's cart and pending order available during the switch.
 
 ## How the order UUID works
 
@@ -48,7 +48,7 @@ Set up the GitHub environments, `LAB_CONFIG_JSON` repository variable, and `LAB_
 4. The deploy workflow configures AWS credentials through OIDC, then publishes the images identified in `images.json` to ECR in both Regions. ECS task definitions use the resulting ECR digests.
 5. The release can run the checkout schema task in Virginia, then rolls out Oregon before Virginia. It confirms an order through each direct regional hostname and the shared shop URL.
 
-The validation workflow builds and scans without an AWS sign-in. The deploy workflow checks its own release images again. The Terraform-managed ECR repositories also request scan-on-push for the published images. Results and coverage follow the AWS account's ECR scanning configuration. [Trivy image scanning](https://trivy.dev/docs/latest/target/container_image/) · [Amazon ECR scanning](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html)
+The validation workflow starts the scanned containers with read-only filesystems and verifies checkout and a UUID replay with an in-memory store. Its PostgreSQL tests verify the same flow against the database. The deploy workflow checks its own release images again before AWS sign-in. The Terraform-managed ECR repositories also request scan-on-push for the published images. Results and coverage follow the AWS account's ECR scanning configuration. [Trivy image scanning](https://trivy.dev/docs/latest/target/container_image/) · [Amazon ECR scanning](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html)
 
 ## Run a scan or diagnose a blocked release
 

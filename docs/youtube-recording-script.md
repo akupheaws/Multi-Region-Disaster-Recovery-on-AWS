@@ -62,13 +62,13 @@ Show the Terraform plan summary, then the two ECS clusters and the Aurora global
 
 ### 3:43-4:35 | Publish one release to both Regions
 
-GitHub Actions builds two Docker images and scans each with Trivy. A high or critical vulnerability with an available fix stops the release. Once the scan passes, the workflow uses OpenID Connect to assume a short-lived AWS role. It pushes the scanned images to both ECR Regions, runs the schema task, then deploys Oregon and Virginia.
+GitHub Actions builds two Docker images and scans each with Trivy. A high or critical vulnerability with an available fix stops the release. Once both images pass, the workflow uses OpenID Connect to assume a short-lived AWS role. It pushes the scanned images to ECR in both Regions, runs the schema task, then deploys to ECS in Oregon and Virginia.
 
-I start the failover drills only after both Regions have returned real test receipts.
+I start the failover drills after the deployment verifies a test receipt from each regional URL and the shared shop URL.
 
 **On screen**
 
-Open the green deployment run. Show the Docker build and Trivy reports, then the OIDC sign-in and three receipt checks. Open the shared shop and show Virginia as the serving Region.
+Open **Validate AWS lab**. Show the **container-scan** job, the Trivy reports, and the container smoke test's UUID replay. After the live deployment, open **Deploy AWS storefront and checkout** and show the OIDC sign-in and three receipt checks. Open the shared shop in Virginia.
 
 <!-- pagebreak -->
 

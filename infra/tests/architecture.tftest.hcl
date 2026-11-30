@@ -32,6 +32,7 @@ run "active_passive" {
     condition = (
       aws_route53_record.shop["east"].failover_routing_policy[0].type == "PRIMARY" &&
       aws_route53_record.shop["west"].failover_routing_policy[0].type == "SECONDARY" &&
+      aws_route53_record.shop["east"].type == "CNAME" &&
       aws_route53_record.shop["east"].ttl == 30 &&
       aws_route53_health_check.storefront["east"].resource_path == "/traffic-ready" &&
       aws_route53_health_check.storefront["west"].resource_path == "/traffic-ready"
@@ -83,6 +84,28 @@ run "manual_only_writer" {
   assert {
     condition     = length(aws_arcregionswitch_plan.checkout.triggers) == 0
     error_message = "Disabling automation must remove the alarm trigger."
+  }
+}
+
+run "delegated_shop_zone" {
+  command = plan
+  variables {
+    shop_hostname = "shop.akuphecloud.com"
+  }
+  override_data {
+    target = data.aws_route53_zone.public
+    values = { name = "shop.akuphecloud.com", private_zone = false }
+  }
+
+  assert {
+    condition = (
+      alltrue([for record in aws_route53_record.shop : record.type == "A" && length(record.alias) == 1 && one(record.alias).evaluate_target_health]) &&
+      aws_route53_record.shop["east"].name == "shop.akuphecloud.com" &&
+      aws_route53_record.shop["east"].failover_routing_policy[0].type == "PRIMARY" &&
+      aws_route53_record.shop["west"].failover_routing_policy[0].type == "SECONDARY" &&
+      aws_route53_record.regional["west"].name == "west.shop.akuphecloud.com"
+    )
+    error_message = "The exact delegated shop name needs primary and secondary ALB aliases, with independent regional probe records."
   }
 }
 

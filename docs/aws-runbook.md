@@ -2,27 +2,38 @@
 
 Deployment, failover, and recovery runbook | GitHub Actions
 
-Set up GitHub’s AWS identity once in the AWS Console. Then use the repository’s **Actions** tab to plan and provision the two Regions, release the storefront, run the failover and load tests, and remove the lab.
+Delegate the shop hostname and set up GitHub’s AWS identity once. Then use **Actions** to provision both Regions, release the storefront, run the failover and load tests, and remove the lab.
 
-## 1. Set up OIDC in the AWS Console
+## 1. Delegate shop.akuphecloud.com
 
-Use a dedicated AWS sandbox and a console identity that can create CloudFormation stacks and IAM roles. Find the ID of an existing public Route 53 hosted zone that your registrar or parent zone has delegated. Choose an unused subdomain such as `shop.example.com`. The lab also uses `east.shop.example.com` and `west.shop.example.com`.
+Use the AWS sandbox account for the lab. This project uses **shop.akuphecloud.com** for shoppers and **east.shop.akuphecloud.com** and **west.shop.akuphecloud.com** for the two regional probes. The domain is registered with Namecheap and uses Vercel’s nameservers.
 
-1. In **IAM → Identity providers**, look for `token.actions.githubusercontent.com`. If it exists, add the `sts.amazonaws.com` audience if needed and use **reuse** for `OidcProviderMode`. If the provider is absent, use **create**.
-2. Download the CloudFormation template. In **CloudFormation** in **US East (N. Virginia)**, choose **Create stack → With new resources (standard)**. Upload the downloaded template and continue. [Download the bootstrap template](https://raw.githubusercontent.com/akupheaws/Multi-Region-Disaster-Recovery-on-AWS/main/infra/oidc-bootstrap.yml)
-3. Name the stack `northline-github-oidc`. Enter your hosted-zone ID and shop hostname, and choose the provider mode from step 1. Keep the repository subject default for this repository. The default lab prefix is `northline-aws` and the Aurora PostgreSQL version is `16.12`. A fork needs its own exact OIDC repository subject. [GitHub OIDC subjects](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
-4. Review the named IAM resources, acknowledge the IAM capability, and create the stack. When the stack reaches **CREATE_COMPLETE**, open **Outputs** and copy **GitHubVariableValue**. It contains the provisioning role ARN and non-secret lab settings.
+1. In **Route 53 → Hosted zones**, create a **Public hosted zone** named `shop.akuphecloud.com`. Copy its hosted-zone ID and the four values in the **NS** record. Use the existing zone if you already created it. [Route 53 subdomain delegation](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/CreatingNewSubdomain.html)
+2. In the **Vercel** team dashboard, open **Domains → akuphecloud.com → DNS Records**. Review records and project assignments for `shop` first. The public name currently answers with Vercel addresses, so confirm any existing site can be cut over to the lab before delegating it.
+3. Add four **NS** records with **Name** `shop`, one for each Route 53 nameserver. Use the name server hostnames as their **Value**. [Vercel DNS record setup](https://vercel.com/docs/domains/managing-dns-records)
 
-The provider validates GitHub’s OIDC tokens. The provisioning role trusts this repository’s `aws-infra` environment and can manage the lab’s services in Virginia and Oregon. The stack also creates a permissions boundary for the roles Terraform creates later. [GitHub OIDC with AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
+The provisioning workflow verifies public delegation before Terraform runs. Terraform adds the HTTPS certificate validation records, the regional hostnames, and primary and secondary ALB aliases for the shop. [Route 53 failover aliases](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-values-failover-alias.html)
 
 <!-- pagebreak -->
 
-## 2. Configure the GitHub repository
+## 2. Set up IAM in the AWS Console
+
+Use a sandbox identity that can manage IAM identity providers, roles, and policies. The only role you create by hand is the provisioning role.
+
+1. In GitHub, run **Actions → Prepare AWS IAM setup** from `main`. Enter your 12-digit AWS account ID and the hosted-zone ID. Keep the storefront hostname `shop.akuphecloud.com` and prefix `northline-aws` for this lab. Download **northline-iam-setup** from the run’s **Artifacts** section. The JSON files use your account, domain, and repository identity. [GitHub OIDC subjects](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
+2. In **IAM → Identity providers**, add an **OpenID Connect** provider with URL `https://token.actions.githubusercontent.com` and audience `sts.amazonaws.com`. If it exists, open it and add the audience only if needed. [IAM OIDC provider setup](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html)
+3. In **IAM → Policies → Create policy**, open the **JSON** editor and paste `workload-boundary.json`. Name the policy `northline-aws-workload-boundary`. Terraform attaches this policy as a permissions boundary to the roles it creates.
+4. In **IAM → Roles → Create role**, select **Custom trust policy** and paste `provision-role-trust.json`. Continue through **Add permissions** to give the role the name `northline-aws-github-infra`. Use the names shown in the workflow summary if you changed the prefix. [IAM role setup](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-custom.html)
+5. Open that role. Under **Permissions → Add permissions → Create inline policy**, choose **JSON** and paste `provision-role-permissions.json`. Name it `provision-northline-sandbox`. In the role’s **Summary**, choose **Edit** and set **Maximum session duration** to **2 hours**. [IAM session settings](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_update-role-settings.html)
+
+<!-- pagebreak -->
+
+## 3. Configure the GitHub repository
 
 1. Open the repository’s **Settings → Environments**. Create `aws-infra`, `aws-deploy`, and `aws-game-day`. In each environment, under **Deployment branches and tags**, choose **Selected branches and tags** and add `main` as an allowed branch.
-2. Open **Settings → Secrets and variables → Actions → Variables**. Choose **New repository variable** and name it `AWS_LAB_SETTINGS`. Paste the whole **GitHubVariableValue** from CloudFormation as its value and save.
+2. Open **Settings → Secrets and variables → Actions → Variables**. Choose **New repository variable** and name it `AWS_LAB_SETTINGS`. Paste the contents of `AWS_LAB_SETTINGS.json` from **northline-iam-setup** and save.
 
-After this setup, each workflow signs in through its own role. GitHub exchanges an OIDC token for temporary AWS credentials. The copy-and-paste value is the settings JSON from the stack output.
+Each workflow signs in through its own role. GitHub exchanges an OIDC token for temporary AWS credentials. The JSON contains the provisioning role ARN and lab configuration.
 
 - **aws-infra** runs Terraform and prepares the state bucket and Secrets Manager values.
 - **aws-deploy** pushes the scanned images to ECR, releases the ECS services, and verifies orders.
@@ -32,10 +43,10 @@ Terraform creates the two application workflow roles. It publishes their non-sec
 
 <!-- pagebreak -->
 
-## 3. Provision, release, and verify
+## 4. Provision, release, and verify
 
 1. Open **Actions → Validate AWS lab** for the `main` commit. Confirm **validation** and **container-scan** passed. The container job places a test order through the built images and checks its UUID replay.
-2. Open **Provision AWS lab → Run workflow** on `main`. Choose **plan** and review the Terraform plan in the job log. On the first run, the workflow initializes the private, encrypted S3 state bucket and generates the database and checkout secrets. The plan previews the workload changes and checks the selected Aurora version in both Regions.
+2. Open **Provision AWS lab → Run workflow** on `main`. Choose **plan**. The workflow checks the public DNS delegation and Aurora version in both Regions. On the first run, it initializes the private, encrypted S3 state bucket and generates the database and checkout secrets. Review the Terraform plan in the job log.
 3. Run **Provision AWS lab** again with **apply** when ready. The job creates a fresh plan and applies it. AWS creates the load balancers, DNS records, networks, Aurora clusters, and empty ECS services. Review the plan for running charges before applying. [AWS Pricing Calculator](https://calculator.aws/)
 4. Run **Deploy AWS storefront and checkout** from `main` with **Initialize or migrate the PostgreSQL schema** selected. The workflow builds and scans both release images with Trivy. After they pass, it signs in through OIDC, pushes to ECR in both Regions, initializes the schema, then rolls out Oregon before Virginia.
 5. Read the deploy job’s three receipts. Look for one from each direct regional URL and one from the shared URL in Virginia. These prove the two application deployments can reach the writer. Check the shared URL in your browser before starting a drill.
@@ -46,7 +57,7 @@ To place a browser order for the recording, open Secrets Manager in N. Virginia 
 
 <!-- pagebreak -->
 
-## 4. Run the application and switchover drills
+## 5. Run the application and switchover drills
 
 Choose **Actions → AWS failover game day → Run workflow** on `main`. Select one scenario at a time. Start with the writer in Virginia, the shared URL serving from Virginia, and both regional URLs able to place a test order. Start with **single-task**, then move on to the regional tests.
 
@@ -64,7 +75,7 @@ Choose **planned-writer**. Aurora synchronizes the secondary and moves the write
 
 <!-- pagebreak -->
 
-## 5. Exercise automatic recovery to Oregon
+## 6. Exercise automatic recovery to Oregon
 
 Use the sandbox and its synthetic orders. An Aurora failover can lose recent acknowledged writes that have yet to replicate. In **AWS failover game day**, choose **full-region** and select **Allow the full-region drill to force-promote the synthetic database**.
 
@@ -79,7 +90,7 @@ If a run is interrupted, wait for any ARC operation to settle. Then run **AWS fa
 
 <!-- pagebreak -->
 
-## 6. Measure recovery and capacity
+## 7. Measure recovery and capacity
 
 In the successful or interrupted game-day run, download the **northline** scenario artifact. Keep the same run’s evidence with your recording.
 
@@ -97,25 +108,25 @@ After restoring the healthy baseline, choose **AWS failover game day → load-te
 
 <!-- pagebreak -->
 
-## 7. Remove the lab from GitHub Actions
+## 8. Remove the lab from GitHub Actions
 
 1. Save the Actions artifacts you want to keep. End any load test and confirm that Virginia is the Aurora writer. If a drill was interrupted, run **restore** after ARC settles. If you stopped before deploying the storefront, check the writer in the RDS console.
 2. Run **Provision AWS lab** on `main` with **destroy**. Select **Confirm removal of the synthetic lab workload**. The workflow plans and removes the lab’s resources, including its ECS services, ECR images, DNS records, and Aurora clusters. The disposable database skips final snapshots.
 3. Check the workflow result. In the AWS Console, confirm that both Regions have no lab ALBs, NAT gateways, Aurora clusters, or ECS services. Check ARC for the lab plan.
 
-Terraform keeps the CloudFormation identity stack, versioned S3 state bucket, and bootstrap secrets available for future runs. The existing Route 53 hosted zone stays in place. Registered ECS task-definition revisions can remain after their services are removed. Deregister unused revisions in the ECS console if you want to remove that metadata.
+The initial IAM setup, versioned S3 state bucket, bootstrap secrets, and delegated public hosted zone are available for a future run. Deregister unused ECS task-definition revisions in the ECS console if you want to remove that metadata.
 
 ### Remove the bootstrap resources when finished
 
 - In Secrets Manager in N. Virginia, remove the Oregon replica of the lab’s **db-runtime** secret, then schedule deletion of **db-runtime**, **db-admin**, and **checkout-code**. Keep secrets while you still plan to use the lab. [Delete a Secrets Manager replica](https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_delete-secret.html)
 - If you have finished using the versioned state, empty and delete the specific **prefix-account-tfstate** bucket in S3. Keep it if you need its recovery history.
-- Delete the **northline-github-oidc** CloudFormation stack after the workload roles have been removed. The account-level GitHub provider is retained for reuse.
+- To retire the shop hostname, remove its delegation records from the parent DNS zone and delete the lab’s public hosted zone. Delete the manual provisioning role and boundary after the workload roles are gone. The account’s GitHub OIDC provider can serve other projects.
 
 <!-- pagebreak -->
 
 ## Troubleshooting
 
-**GitHub cannot assume the provisioning role.** Compare the copied settings with CloudFormation’s outputs, confirm the run is on `main` in `aws-infra`, and check the exact repository subject and `sts.amazonaws.com` audience in IAM.
+**GitHub cannot assume the provisioning role.** Compare `AWS_LAB_SETTINGS` with the IAM setup artifact, confirm the run is on `main` in `aws-infra`, and check the exact repository subject, `sts.amazonaws.com` audience, and two-hour role session limit in IAM.
 
 **Deploy or game day cannot read settings.** Wait for a successful **Provision AWS lab → apply**. In Systems Manager in N. Virginia, look for the lab’s **lab-config** parameter. Confirm the workflow environment matches its role and the repository variable points to the same account and prefix.
 
@@ -127,4 +138,4 @@ Terraform keeps the CloudFormation identity stack, versioned S3 state bucket, an
 
 **The full drill never promotes.** Check the Oregon probe logs, the `EastOutageWithWestReady` metric, and the ARC plan’s execution history. Aurora stays in Virginia during the regional checkout-only drill.
 
-**You already provisioned with the earlier runbook.** Use the original prefix, hosted-zone ID, and hostname when adopting the Console stack and choose **reuse** for the provider. Apply the infrastructure and release the app to activate the AWS-generated checkout code. If the old Terraform state owns the account OIDC provider, the workflow preserves the provider and removes it from workload state. The existing deployment and game-day workflows can also continue using the previous `LAB_CONFIG_JSON` and `LAB_WRITE_KEY` settings while `AWS_LAB_SETTINGS` is unset.
+**You already provisioned the lab using a different hostname or zone.** Generate the IAM settings with the original prefix, hostname, and hosted-zone ID to continue managing that workload. Use a new prefix and review the plan when deploying a separate lab. The workflows still accept `LAB_CONFIG_JSON` and `LAB_WRITE_KEY` for existing labs while `AWS_LAB_SETTINGS` is unset.

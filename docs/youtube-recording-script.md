@@ -56,13 +56,13 @@ Trace the API’s connection to the global writer endpoint. Show a test checkout
 
 ### 3:55-4:45 | Build the foundation with Terraform
 
-I set up GitHub’s OIDC trust once in the AWS Console. Then I open **Provision AWS lab** in GitHub Actions. The workflow signs in with a temporary AWS role, checks the Aurora PostgreSQL version in both Regions, and generates a Terraform plan. I review it and use the workflow again to apply it.
+I delegate shop.akuphecloud.com to Route 53 and set up GitHub’s OIDC trust in IAM. Then I open **Provision AWS lab** in GitHub Actions. The workflow signs in with a temporary AWS role, verifies public DNS and Aurora availability, and generates a Terraform plan. I review it and run the workflow again to apply it.
 
 Terraform stores its state in a versioned S3 bucket. The checkout tasks get the database credential from Secrets Manager when they start. The ECS services start empty so the infrastructure can be provisioned before the first application image is published.
 
 **On screen**
 
-Show the completed CloudFormation identity stack, then the OIDC sign-in and Terraform plan in **Provision AWS lab**. Cut to the two ECS clusters and to Aurora with Virginia marked as writer.
+Show the IAM provisioning role and the delegated public zone, then the OIDC sign-in and Terraform plan in **Provision AWS lab**. Cut to the two ECS clusters and to Aurora with Virginia marked as writer.
 
 ### 4:45-6:15 | Show what can stop a release
 
@@ -90,7 +90,7 @@ In GitHub Actions, open **AWS failover game day** and run **single-task**. Show 
 
 ### 6:55-8:00 | Make the regional checkout path fail
 
-Now I change Virginia’s internal load balancer to return HTTP 503. The storefront is still up, but it can’t reach its local checkout API, so the regional health check fails. Once Route 53 sees Virginia as unhealthy and Oregon as healthy, fresh DNS lookups can get the Oregon answer. The DNS record has a 30-second cache lifetime. Existing connections and cached answers affect when an individual shopper switches.
+Now I change Virginia’s internal load balancer to return HTTP 503. The storefront is still up, but it can’t reach its local checkout API, so the regional health check fails. Once Route 53 sees Virginia as unhealthy and Oregon as healthy, fresh lookups for shop.akuphecloud.com can return IP addresses from Oregon’s load balancer. Existing connections and cached answers affect when an individual shopper switches.
 
 The shopper’s next order reaches the checkout service in Oregon. That service sends the write to Virginia through the peered network. On this screen, Oregon appears on the receipt and Virginia appears next to the database writer. The store can keep taking orders with those two roles in different Regions.
 

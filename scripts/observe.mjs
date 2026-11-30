@@ -17,6 +17,15 @@ const freshConnections = process.env.LAB_FRESH_CONNECTIONS === '1';
 const cutoff = Date.now() + seconds * 1000;
 let pending;
 
+async function resolveShop() {
+  if (!dnsName) return [];
+  const [names, addresses] = await Promise.all([
+    resolver.resolveCname(dnsName).catch(() => []),
+    resolver.resolve4(dnsName).catch(() => [])
+  ]);
+  return names.length ? names : addresses;
+}
+
 async function probe(path, options = {}) {
   const started = performance.now();
   try {
@@ -44,7 +53,7 @@ while (Date.now() < cutoff) {
   const at = new Date().toISOString();
   pending ??= { id: randomUUID(), sku: 'arc-mouse', quantity: 1 };
   const [resolved, browse, checkout] = await Promise.all([
-    dnsName ? resolver.resolveCname(dnsName).catch(() => []) : [],
+    resolveShop(),
     probe('/api/catalog'),
     probe('/api/orders', {
       method: 'POST',

@@ -6,7 +6,7 @@ This lab runs a Black Friday storefront in N. Virginia and Oregon. Route 53 keep
 
 ## How a request reaches checkout
 
-1. Route 53 normally answers for the Virginia Application Load Balancer. It uses the two direct regional `/traffic-ready` checks to select a healthy endpoint. The shopper's browser keeps the same HTTPS hostname during failover.
+1. Route 53 normally answers for the Virginia Application Load Balancer. It uses the two direct regional `/traffic-ready` checks to select a healthy endpoint. At the apex of the delegated `shop.akuphecloud.com` zone it uses failover A aliases. The shopper's browser keeps the same HTTPS hostname during failover.
 2. A regional public ALB presents its ACM certificate and serves the Node.js storefront on Fargate. The storefront serves the product catalog and forwards checkout requests to that Region's internal ALB.
 3. The private checkout API uses the Aurora Global Database writer endpoint over TLS. VPC peering lets either Region reach the current writer. Browsing uses the regional catalog, and `/api/status` reports checkout writer readiness.
 4. During combined loss of the Virginia application and writer path, the Oregon observer checks that Oregon is ready. CloudWatch can then trigger ARC Region switch to promote the Oregon Aurora cluster. Use the runbook to record the DNS change and the first confirmed Oregon order.
@@ -30,16 +30,17 @@ The receipt lookup and reconciliation tools use those IDs to compare acknowledge
 
 ## GitHub Actions and OIDC
 
-The [one-time CloudFormation stack](../infra/oidc-bootstrap.yml) creates or reuses the GitHub identity provider, sets up the `aws-infra` role, and creates a permissions boundary for the workload roles. [Terraform](../infra/github.tf) creates the `aws-deploy` and `aws-game-day` roles. Each workflow signs in through OpenID Connect (OIDC) with its own temporary role. AWS checks the `sts.amazonaws.com` audience and the exact repository and environment subject. This repository uses its owner and repository IDs in that subject.
+**Prepare AWS IAM setup** generates the trust policy, provisioning permissions, workload boundary, and repository configuration. Use the IAM Console to add or reuse the GitHub identity provider and create the `aws-infra` role. Terraform creates the `aws-deploy` and `aws-game-day` roles. Each workflow signs in through OpenID Connect (OIDC) with its own temporary role. AWS checks the `sts.amazonaws.com` audience and the exact repository and environment subject. [Terraform role definitions](../infra/github.tf)
 
 | Workflow | When it runs | AWS access |
 | --- | --- | --- |
 | **Validate AWS lab** | Pull requests, pushes to `main`, and manual runs | The jobs run tests and scan images with public build dependencies |
+| **Prepare AWS IAM setup** | Manual run on `main` | The job creates policy and settings files from non-secret inputs |
 | **Provision AWS lab** | Manual run on `main` | The `aws-infra` role prepares the state and secrets and runs Terraform plan, apply, or destroy |
 | **Deploy AWS storefront and checkout** | Manual run on `main` | The `aws-deploy` role publishes the images and releases the ECS services |
 | **AWS failover game day** | Manual run on `main` | The `aws-game-day` role exercises faults and captures recovery evidence. It also runs the Locust workload. |
 
-Set up the three GitHub environments and copy the CloudFormation output into the `AWS_LAB_SETTINGS` repository variable. Provisioning generates the synthetic checkout code in Secrets Manager and publishes the non-secret lab settings to Parameter Store. Deploy and game day read both from AWS. Existing labs can continue using `LAB_CONFIG_JSON` and `LAB_WRITE_KEY` with `AWS_LAB_SETTINGS` unset. [Setup and workflow steps](aws-runbook.md)
+Set up the three GitHub environments and copy `AWS_LAB_SETTINGS.json` from the preparation workflow into the `AWS_LAB_SETTINGS` repository variable. Provisioning checks public DNS, generates a synthetic checkout code in Secrets Manager, and publishes the lab settings to Parameter Store. Deploy and game day read both from AWS. Existing labs can continue using `LAB_CONFIG_JSON` and `LAB_WRITE_KEY` with `AWS_LAB_SETTINGS` unset. [Setup and workflow steps](aws-runbook.md)
 
 ## Build, scan, and release
 

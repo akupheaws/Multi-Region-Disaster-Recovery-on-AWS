@@ -1,0 +1,64 @@
+name: Prepare AWS IAM setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      aws_account_id:
+        description: 12-digit AWS sandbox account ID
+        required: true
+        type: string
+      hosted_zone_id:
+        description: Public Route 53 hosted-zone ID
+        required: true
+        type: string
+      shop_hostname:
+        description: Shared storefront hostname
+        required: true
+        default: shop.akuphecloud.com
+        type: string
+      lab_prefix:
+        description: Lab prefix for AWS resources
+        required: true
+        default: northline-aws
+        type: string
+      aurora_engine_version:
+        description: Aurora PostgreSQL 16 engine version
+        required: true
+        default: '16.12'
+        type: string
+      use_legacy_subject:
+        description: Use legacy OWNER/REPO OIDC subject for repositories that emit it
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Generate IAM policies and repository settings
+        env:
+          AWS_ACCOUNT_ID: ${{ inputs.aws_account_id }}
+          LAB_HOSTED_ZONE_ID: ${{ inputs.hosted_zone_id }}
+          LAB_SHOP_HOSTNAME: ${{ inputs.shop_hostname }}
+          LAB_PREFIX: ${{ inputs.lab_prefix }}
+          LAB_ENGINE_VERSION: ${{ inputs.aurora_engine_version }}
+          LAB_LEGACY_OIDC_SUBJECT: ${{ inputs.use_legacy_subject }}
+        run: node scripts/prepare-iam.mjs "$RUNNER_TEMP/northline-iam"
+      - name: Save the IAM setup files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: northline-iam-setup
+          path: ${{ runner.temp }}/northline-iam/*.json
+          if-no-files-found: error
+          retention-days: 14

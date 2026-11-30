@@ -18,6 +18,8 @@ bucket="$LAB_PREFIX-$LAB_ACCOUNT_ID-tfstate"
 if [[ $operation == destroy ]]; then
   aws --region us-east-1 s3api head-bucket --bucket "$bucket" --expected-bucket-owner "$LAB_ACCOUNT_ID"
 else
+  aws --region us-east-1 route53 get-hosted-zone --id "$LAB_HOSTED_ZONE_ID" --output json |
+    node "$root/scripts/check-dns-delegation.mjs" "$LAB_SHOP_HOSTNAME"
   "$root/scripts/preflight.sh" "$LAB_ACCOUNT_ID" "$LAB_ENGINE_VERSION"
   "$root/scripts/bootstrap-aws.sh" "$LAB_ACCOUNT_ID" "$LAB_PREFIX" --checkout-code
 fi

@@ -67,7 +67,7 @@ esac
   };
 }
 
-test('the CloudFormation settings select separate AWS identities for provisioning, deployment, and drills', async context => {
+test('the IAM setup settings select separate AWS identities for provisioning, deployment, and drills', async context => {
   const run = await fixture(context);
   const cases = [
     ['aws-infra', settings.provisionRoleArn],
@@ -82,6 +82,49 @@ test('the CloudFormation settings select separate AWS identities for provisionin
   }
   assert.ok((await readFile(run.environmentFile, 'utf8')).includes(`LAB_WORKLOAD_BOUNDARY=${settings.workloadBoundaryArn}\n`));
   await assert.rejects(access(run.calls), { code: 'ENOENT' });
+});
+
+test('the IAM setup generator produces matching trust, boundary, settings, and hosted-zone permissions', async context => {
+  const run = await fixture(context);
+  const output = join(run.dir, 'iam');
+  const script = fileURLToPath(new URL('prepare-iam.mjs', scripts));
+  const result = spawnSync(process.execPath, [script, output], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      AWS_ACCOUNT_ID: account,
+      LAB_PREFIX: prefix,
+      LAB_HOSTED_ZONE_ID: settings.hostedZoneId,
+      LAB_SHOP_HOSTNAME: 'shop.akuphecloud.com',
+      LAB_ENGINE_VERSION: '16.12',
+      LAB_LEGACY_OIDC_SUBJECT: 'false',
+      GITHUB_REPOSITORY: 'owner/repo',
+      GITHUB_REPOSITORY_OWNER_ID: '1234',
+      GITHUB_REPOSITORY_ID: '5678'
+    }
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = [
+    'AWS_LAB_SETTINGS.json', 'provision-role-trust.json',
+    'provision-role-permissions.json', 'workload-boundary.json'
+  ];
+  const values = await Promise.all(files.map(name => readFile(join(output, name), 'utf8')));
+  for (const value of values) assert.doesNotMatch(value, /\$\{/);
+  const [generated, trust, policy, boundary] = values.map(value => JSON.parse(value));
+  assert.equal(generated.provisionRoleArn, settings.provisionRoleArn);
+  assert.equal(generated.workloadBoundaryArn, settings.workloadBoundaryArn);
+  assert.equal(generated.shopHostname, 'shop.akuphecloud.com');
+  assert.equal(trust.Statement[0].Condition.StringEquals['token.actions.githubusercontent.com:sub'],
+    'repo:owner@1234/repo@5678:environment:aws-infra');
+  const change = policy.Statement.find(statement => statement.Sid === 'ChangeShopRecords');
+  assert.equal(change.Resource, `arn:aws:route53:::hostedzone/${settings.hostedZoneId}`);
+  assert.deepEqual(change.Condition['ForAllValues:StringLike']['route53:ChangeResourceRecordSetsNormalizedRecordNames'],
+    ['shop.akuphecloud.com', '*.shop.akuphecloud.com']);
+  const createRoles = policy.Statement.find(statement => statement.Sid === 'CreateBoundedWorkloadRoles');
+  assert.equal(createRoles.Condition.StringEquals['iam:PermissionsBoundary'], generated.workloadBoundaryArn);
+  assert.ok(boundary.Statement.some(statement => statement.Sid === 'ReadLabSettings'));
+  const identity = run.run('github-lab.sh', ['aws-infra'], { AWS_LAB_SETTINGS: JSON.stringify(generated) });
+  assert.equal(identity.status, 0, identity.stderr);
 });
 
 test('managed deployment loads settings and the checkout code from AWS and masks the code', async context => {

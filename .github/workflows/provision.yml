@@ -33,11 +33,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read the CloudFormation settings
+      - name: Read the IAM setup settings
         id: lab
         env:
           AWS_LAB_SETTINGS: ${{ vars.AWS_LAB_SETTINGS }}
         run: ./scripts/github-lab.sh aws-infra
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.15.8

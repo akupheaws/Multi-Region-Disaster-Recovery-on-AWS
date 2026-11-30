@@ -39,9 +39,9 @@ esac
 if [[ -n ${AWS_LAB_SETTINGS:-} ]]; then
   mode=managed
   settings=$(jq -ce 'select(type == "object")' <<<"$AWS_LAB_SETTINGS") ||
-    fail 'Copy the GitHubVariableValue output from the CloudFormation stack into AWS_LAB_SETTINGS.'
+    fail 'Copy the contents of AWS_LAB_SETTINGS.json from Prepare AWS IAM setup into AWS_LAB_SETTINGS.'
 else
-  [[ $command != aws-infra ]] || fail 'Set AWS_LAB_SETTINGS from the CloudFormation stack outputs.'
+  [[ $command != aws-infra ]] || fail 'Set AWS_LAB_SETTINGS using the Prepare AWS IAM setup artifact.'
   mode=legacy
   settings=$(jq -ce 'select(type == "object")' <<<"${LEGACY_LAB_CONFIG_JSON:-null}") ||
     fail 'Set AWS_LAB_SETTINGS and apply the infrastructure, or supply LAB_CONFIG_JSON for an existing lab.'
@@ -68,7 +68,7 @@ if [[ $mode == managed ]]; then
        "$version" =~ ^16\.[0-9]+(\.[0-9]+)?$ &&
        "$subject" =~ ^[A-Za-z0-9_.-]+(@[0-9]+)?/[A-Za-z0-9_.-]+(@[0-9]+)?$ &&
        "$boundary" == "arn:aws:iam::$account:policy/$prefix-workload-boundary" ]] ||
-      fail 'The CloudFormation lab settings are invalid.'
+      fail 'The IAM setup settings are invalid.'
     {
       printf 'LAB_HOSTED_ZONE_ID=%s\n' "$zone"
       printf 'LAB_SHOP_HOSTNAME=%s\n' "$domain"

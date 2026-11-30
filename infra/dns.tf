@@ -3,6 +3,11 @@ data "aws_route53_zone" "public" {
   private_zone = false
 }
 
+locals {
+  public_zone_name = trimsuffix(data.aws_route53_zone.public.name, ".")
+  shop_at_apex     = var.shop_hostname == local.public_zone_name
+}
+
 resource "aws_acm_certificate" "east" {
   domain_name               = var.shop_hostname
   subject_alternative_names = [local.east_host, local.west_host]
@@ -10,10 +15,10 @@ resource "aws_acm_certificate" "east" {
   lifecycle {
     create_before_destroy = true
     precondition {
-      condition = !data.aws_route53_zone.public.private_zone && endswith(
-        var.shop_hostname, ".${trimsuffix(data.aws_route53_zone.public.name, ".")}"
+      condition = !data.aws_route53_zone.public.private_zone && (
+        local.shop_at_apex || endswith(var.shop_hostname, ".${local.public_zone_name}")
       )
-      error_message = "Use an unused subdomain below the authoritative public hosted zone."
+      error_message = "Use a hostname at or below the authoritative public hosted zone."
     }
   }
 }
@@ -83,12 +88,20 @@ resource "aws_route53_record" "shop" {
   for_each        = local.dns_targets
   zone_id         = var.hosted_zone_id
   name            = var.shop_hostname
-  type            = "CNAME"
-  ttl             = 30
+  type            = local.shop_at_apex ? "A" : "CNAME"
+  ttl             = local.shop_at_apex ? null : 30
   set_identifier  = each.key
-  records         = [aws_route53_record.regional[each.key].fqdn]
+  records         = local.shop_at_apex ? null : [aws_route53_record.regional[each.key].fqdn]
   health_check_id = aws_route53_health_check.storefront[each.key].id
   failover_routing_policy {
     type = each.value.role
+  }
+  dynamic "alias" {
+    for_each = local.shop_at_apex ? [each.value] : []
+    content {
+      name                   = alias.value.dns
+      zone_id                = alias.value.zone
+      evaluate_target_health = true
+    }
   }
 }

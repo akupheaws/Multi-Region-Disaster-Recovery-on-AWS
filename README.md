@@ -33,7 +33,7 @@ The [runbook](docs/aws-runbook.md) covers provisioning, GitHub OIDC, deployments
 
 ## Deploy from GitHub Actions
 
-Complete the one-time OIDC setup in the AWS Console and copy the CloudFormation output into `AWS_LAB_SETTINGS` in GitHub. Then use **Provision AWS lab** for Terraform, **Deploy AWS storefront and checkout** to release the app, and **AWS failover game day** for recovery drills and the Locust load test. The workflows retrieve the checkout code and lab settings from AWS. [Console and GitHub setup](docs/aws-runbook.md)
+Delegate `shop.akuphecloud.com` to Route 53 and run **Prepare AWS IAM setup** to get the policies for the one-time IAM Console setup. Then use **Provision AWS lab** for Terraform, **Deploy AWS storefront and checkout** to release the app, and **AWS failover game day** for recovery drills and load tests. [Console and GitHub setup](docs/aws-runbook.md)
 
 GitHub Actions builds the storefront and checkout Docker images and scans both with Trivy. A high or critical finding with a published fix stops the release. The workflow saves the scan reports, then uses OIDC to assume the AWS deployment role and publishes the scanned images to both regional ECR registries. ECS releases use the ECR digests and verify checkout through the regional and shared URLs.
 
@@ -45,7 +45,7 @@ GitHub Actions builds the storefront and checkout Docker images and scans both w
 | --- | --- |
 | `app/storefront` | Storefront, catalog, shopping bag, and regional status |
 | `app/checkout-api` | Private Node.js checkout service, PostgreSQL schema, and one-off migration |
-| `infra` | OIDC bootstrap template, two regional Terraform stacks, Route 53, Aurora, and recovery automation |
+| `infra` | IAM setup policies, two regional Terraform stacks, Route 53, Aurora, and recovery automation |
 | `.github/workflows` | Validation, infrastructure provisioning, image scans and release, and recovery and load tests |
 | `scripts` | Local preview, setup, release, drill, verification, and receipt reconciliation |
 | `load` | Locust Black Friday workload |

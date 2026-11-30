@@ -19,7 +19,7 @@ variable "prefix" {
 
 variable "shop_hostname" {
   type        = string
-  description = "Unused DNS name below an existing public Route 53 zone in this account."
+  description = "Storefront hostname at or below an existing public Route 53 zone in this account."
   validation {
     condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.shop_hostname))
     error_message = "Use a lowercase DNS name with at least two labels and no trailing dot."
@@ -66,7 +66,7 @@ variable "create_github_oidc_provider" {
 
 variable "workload_boundary_arn" {
   type        = string
-  description = "IAM permissions boundary created by the optional GitHub Actions bootstrap stack."
+  description = "IAM permissions boundary created during the one-time manual IAM setup."
   default     = null
 }
 

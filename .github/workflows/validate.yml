@@ -54,11 +54,6 @@ jobs:
           terraform -chdir=infra init -backend=false
           terraform -chdir=infra validate
           terraform -chdir=infra test
-      - name: Validate the one-time CloudFormation stack
-        run: |
-          python3 -m venv "$RUNNER_TEMP/northline-cfn-lint"
-          "$RUNNER_TEMP/northline-cfn-lint/bin/pip" install 'cfn-lint==1.61.0'
-          "$RUNNER_TEMP/northline-cfn-lint/bin/cfn-lint" -r us-east-1 -t infra/oidc-bootstrap.yml
   container-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 15
